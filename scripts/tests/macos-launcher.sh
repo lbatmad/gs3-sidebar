@@ -95,3 +95,49 @@ hud_line="$(grep -n 'pane close hud' "$mock/paneclose" 2>/dev/null | head -1 | c
 [ "$late_line" -gt "${hud_line:-0}" ] || { printf 'the exit scan ran before the exit: %s\n' "$closed" >&2; exit 1; }
 [ "$(grep -c 'pane close stale' "$mock/paneclose" 2>/dev/null || true)" -ge 1 ] || { printf 'startup cleanup did not close its rail: %s\n' "$closed" >&2; exit 1; }
 printf 'every rail bound to the pane is closed on exit, and nothing else\n'
+
+# A: the wrapper hands the routing homes to the agent process only; the launcher's own
+# environment never has them (the user runs gs3 from a plain zsh), so it must read them from
+# the wrapper itself or the rail resolves a different (bundled) store than the panel writes:
+# profiles then never update, no matter how many restarts.
+cat > "$mock/wrapped-shell" <<'WS'
+#!/bin/sh
+export GENTLE_PI_CONFIG_HOME='/fixture/wrapper-config'
+printf 'wrapped:%s\n' "$*"
+WS
+chmod +x "$mock/wrapped-shell"
+rm -f "$mock/panerun"
+env -u GS3_SHELL -u GENTLE_PI_CONFIG_HOME -u GENTLE_SHELL_CONFIG_HOME -u GENTLE_PI_AGENT_HOME -u PI_CODING_AGENT_DIR \
+  HERDR_ENV=1 HERDR_PANE_ID=main GS3_HUD=/usr/bin/true GS3_SHELL="$mock/wrapped-shell" PATH="$mock:/usr/bin:/bin" \
+  /bin/bash "$repo/gs3/bin/gs3" >/dev/null
+case "$(pane_run)" in *"GENTLE_PI_CONFIG_HOME=/fixture/wrapper-config"*) ;; *) printf 'sidecar missed a home the wrapper exports\n' >&2; exit 1 ;; esac
+case "$(pane_run)" in *GENTLE_SHELL_CONFIG_HOME*|*GENTLE_PI_AGENT_HOME*|*PI_CODING_AGENT_DIR*) printf 'sidecar invented a home the wrapper does not export\n' >&2; exit 1 ;; esac
+printf 'routing homes reach the sidecar straight from the wrapper\n'
+
+# A: the wrapper's effective value is the LAST export of a name (shell semantics), both quote
+# styles are legitimate, and an explicitly empty variable is a deliberate null — the wrapper is
+# consulted only when the variable is absent.
+cat > "$mock/wrapped-shell" <<'WS'
+#!/bin/sh
+export GENTLE_PI_CONFIG_HOME='/first'
+export GENTLE_PI_CONFIG_HOME='/second'
+export GENTLE_SHELL_CONFIG_HOME="/double 'quoted'"
+printf 'wrapped:%s\n' "$*"
+WS
+chmod +x "$mock/wrapped-shell"
+rm -f "$mock/panerun"
+env -u GS3_SHELL -u GENTLE_PI_CONFIG_HOME -u GENTLE_SHELL_CONFIG_HOME -u GENTLE_PI_AGENT_HOME -u PI_CODING_AGENT_DIR \
+  HERDR_ENV=1 HERDR_PANE_ID=main GS3_HUD=/usr/bin/true GS3_SHELL="$mock/wrapped-shell" PATH="$mock:/usr/bin:/bin" \
+  /bin/bash "$repo/gs3/bin/gs3" >/dev/null
+case "$(pane_run)" in *"GENTLE_PI_CONFIG_HOME=/second"*) ;; *) printf 'sidecar received a superseded wrapper home\n' >&2; exit 1 ;; esac
+# routing_env passes the value through printf %q, so the pane sees it escaped: build the
+# expectation with the same escape instead of the raw literal.
+expected="GENTLE_SHELL_CONFIG_HOME=$(printf '%q' "/double 'quoted'")"
+case "$(pane_run)" in *"$expected"*) ;; *) printf 'sidecar mangled a double-quoted wrapper home\n' >&2; exit 1 ;; esac
+rm -f "$mock/panerun"
+env -u GENTLE_SHELL_CONFIG_HOME -u GENTLE_PI_AGENT_HOME -u PI_CODING_AGENT_DIR \
+  GENTLE_PI_CONFIG_HOME= HERDR_ENV=1 HERDR_PANE_ID=main GS3_HUD=/usr/bin/true \
+  GS3_SHELL="$mock/wrapped-shell" PATH="$mock:/usr/bin:/bin" \
+  /bin/bash "$repo/gs3/bin/gs3" >/dev/null
+case "$(pane_run)" in *GENTLE_PI_CONFIG_HOME*) printf 'fallback overrode an explicitly empty home\n' >&2; exit 1 ;; esac
+printf 'wrapper homes follow shell semantics and explicit empties are respected\n'

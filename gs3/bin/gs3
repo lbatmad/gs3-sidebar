@@ -105,10 +105,35 @@ close_sidecar() {
 }
 
 # Routing homes the sidecar reads for PROF: only the explicit absolute ones.
+# The four routing homes the selected wrapper exports for the agent process. The launcher's own
+# environment never has them: the user runs gs3 from a plain zsh, and the wrapper's exports only
+# reach the exec'd agent. Read them straight from the wrapper (the single source the agent itself
+# uses), so the rail resolves the same stores the panel writes; a wrapper that is not a readable
+# text file keeps the environment-only behavior.
+wrapper_home() {
+  local name="$1" line value
+  [ -f "$SHELL_CMD" ] || return 0
+  # Shell semantics: the LAST export of a name is the effective one, and both quote styles are
+  # legitimate. Anything that does not reduce to one quoted (or plain) absolute path — comments
+  # glued on, unbalanced quotes, spaces — is refused: never guess a routing home.
+  line="$(grep "^export $name=" "$SHELL_CMD" 2>/dev/null | tail -1)"
+  line="${line#export $name=}"
+  value=""
+  case "$line" in
+    \'*\') value="${line#\'}"; value="${value%\'}" ;;
+    \"*\") value="${line#\"}"; value="${value%\"}" ;;
+    *[\'\"\ ]*) return 0 ;;
+    *) value="$line" ;;
+  esac
+  case "$value" in /*) printf '%s' "$value" ;; esac
+}
+
 routing_env() {
   local out="" name value
   for name in GENTLE_PI_CONFIG_HOME GENTLE_SHELL_CONFIG_HOME GENTLE_PI_AGENT_HOME PI_CODING_AGENT_DIR; do
-    value="${!name:-}"
+    # An explicitly set variable wins even when empty (a deliberate null); the wrapper is
+    # consulted only when the variable is absent from this environment.
+    if [ -n "${!name+x}" ]; then value="${!name:-}"; else value="$(wrapper_home "$name")"; fi
     [ -n "$value" ] || continue
     case "$value" in /*) ;; *) continue ;; esac
     out+="$name=$(printf '%q' "$value") "
