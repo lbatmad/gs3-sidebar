@@ -56,6 +56,12 @@ S7: keys only `q`, Ctrl-C, `r`. A new key must be read-only (e.g. toggles, scrol
 
 `gs3/bin/gs3` (bash). Check with `bash -n gs3/bin/gs3`. Ratio/env overrides are documented in its header and `gs3/README.md`. HUD lookup: `$GS3_HUD`, `target/release/gs3-hud`, PATH.
 
+## Isolated profile verification
+
+The Node profile harnesses create and remove a unique child of `GS3_PROFILE_SOCKET_DIR`, or of `TMPDIR` when the former is absent; the caller owns the root and any siblings. The canonical root plus socket name must be under 104 UTF-8 bytes. On macOS, use a short explicit scratch root such as a `mktemp -d /private/tmp/gs3v.XXXXXX` directory, set `TMPDIR=/private/tmp` for Node, and point `GS3_PROFILE_SOCKET_DIR` at that scratch root. A long path is rejected rather than silently escaping the caller's isolation.
+
+For the installed verifier preparer, prior read-only diagnosis found that it canonicalizes both scratch and `os.tmpdir()` and requires scratch to be a strict descendant. Set both the mktemp template and Node's TMPDIR, for example `s=$(TMPDIR=/private/tmp mktemp -d /private/tmp/gs3v.XXXXXX); TMPDIR=/private/tmp node "$GENTLE_PI_VERIFIER_PREPARER" "$PWD" "$s" '<complete JSON plan>'`. Changing TMPDIR only for Node does not control where macOS mktemp creates its directory. The caller owns cleanup of this scratch directory; do not patch the installed helper.
+
 ## Live check
 
 `scripts/live-test.sh "Leé gs3/README.md y resumilo en una línea. No edites nada."` creates a throwaway herdr workspace with real gs2 + HUD, sends the prompt, waits for idle, prints the HUD, CPU ticks and RSS, then closes the workspace. Compare the HUD with gs2's own footer (`herdr pane read <gs2 pane> --lines 12`).

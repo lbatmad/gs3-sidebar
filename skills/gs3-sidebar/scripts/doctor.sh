@@ -6,12 +6,12 @@ set -uo pipefail
 S="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 REPO="${GS3_REPO:-$(cd "$S/../.." && pwd)}"
 HUD="$REPO/gs3/hud"; CORE="$HUD/src/core.rs"; UI="$HUD/src/ui.rs"; CARDS="$S/references/cards.md"
-export CARGO_TARGET_DIR="$REPO/target"; BIN="$CARGO_TARGET_DIR/release/gs3-hud"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO/target}"; BIN="$CARGO_TARGET_DIR/release/gs3-hud"
 fails=0; pass(){ printf 'PASS  %s\n' "$*"; }; fail(){ printf 'FAIL  %s\n' "$*"; fails=$((fails+1)); }; warn(){ printf 'WARN  %s\n' "$*"; }
 [ -f "$CORE" ] || { echo "FAIL  crate not found at $HUD (set GS3_REPO)"; exit 1; }
 
 if [ "${1:-}" != --quick ]; then
-  out="$(cd "$HUD" && cargo test --release 2>&1)"; sum="$(grep -E '^test result' <<<"$out" | tail -1)"
+  out="$(cd "$HUD" && env -u GS3_PROFILE_SOCKET_DIR cargo test --release 2>&1)"; sum="$(grep -E '^test result' <<<"$out" | tail -1)"
   if grep -q 'test result: ok' <<<"$sum"; then pass "cargo test: ${sum#test result: }"; else fail "cargo test"; grep -E 'panicked|^error|FAILED|-->' <<<"$out" | head -20; fi
   warns="$(grep -c '^warning' <<<"$out")"; [ "$warns" = 0 ] || warn "$warns compiler warnings"
   if (cd "$HUD" && cargo build --release >/dev/null 2>&1); then pass "cargo build --release"; else fail "cargo build --release"; fi
@@ -28,24 +28,24 @@ bad="$(grep -E 'fs::write|File::create|OpenOptions|create_dir|remove_file|remove
 # Voice exception (approved): voice.rs save_token() writes only the private 0600 Discord token (one create_new + one rename).
 for tag in voice-token-save voice-token-rename voice-gear-spawn; do
   count="$(grep -E "/src/sources/voice\.rs:[0-9]+: .*// $tag\$" <<<"$prod" | wc -l)"
-  [ "$count" = 1 ] || bad+=$'\n'"voice.rs: expected exactly one $tag line, found $count"
+  [ "$count" -eq 1 ] || bad+=$'\n'"voice.rs: expected exactly one $tag line, found $count"
 done
 # Process launches: only run() (sources.rs, bounded + timeout) and the gear launcher in voice.rs.
 spawns="$(grep -E '\.spawn\(\)' <<<"$prod" | grep -vE '/src/sources/voice\.rs:[0-9]+: .*// voice-gear-spawn$' | grep -vE '/src/sources/screenshot\.rs:[0-9]+: .*// screenshot-spawn$' | grep -vE '^[^:]*/src/sources\.rs:')"
 # Screenshot exception (user-approved): exactly one Flameshot launcher in screenshot.rs.
 count="$(grep -E '/src/sources/screenshot\.rs:[0-9]+: .*// screenshot-spawn$' <<<"$prod" | wc -l)"
-[ "$count" = 1 ] || bad+=$'\n'"screenshot.rs: expected exactly one screenshot-spawn line, found $count"
+[ "$count" -eq 1 ] || bad+=$'\n'"screenshot.rs: expected exactly one screenshot-spawn line, found $count"
 [ -z "$spawns" ] || bad+=$'\n'"unexpected process spawn: $spawns"
 # The exception is exactly one fixed request of each kind, only in sources.rs.
 for method in focus send_keys; do
   count="$(grep -oF "\"pane.$method\"" <<<"$prod" | wc -l)"
-  [ "$count" = 1 ] || bad+=$'\n'"pane.$method: expected exactly one fixed request, found $count"
+  [ "$count" -eq 1 ] || bad+=$'\n'"pane.$method: expected exactly one fixed request, found $count"
 done
 writers="$(grep -cE 'fs::write|fs::rename' <<<"$(grep '/src/config.rs:' <<<"$prod")")"
 [ "$writers" = 1 ] || { bad+=$'\n'"config.rs: expected exactly one write+rename line, found $writers"; }
-[ -z "$bad" ] && pass "read-only guard" || { fail "read-only guard: write/control API in production code"; echo "$bad" | head; }
+[ -z "$bad" ] && pass "read-only guard" || { fail "read-only guard: write/control API in production code"; printf '%s\n' "$bad"; }
 sec="$(grep -E 'auth\.json|mcp-auth|apiKey|Authorization|mis-apis' <<<"$prod")"
-[ -z "$sec" ] && pass "secret guard" || { fail "secret guard: secret-bearing names in production code"; echo "$sec" | head; }
+[ -z "$sec" ] && pass "secret guard" || { fail "secret guard: secret-bearing names in production code"; printf '%s\n' "$sec"; }
 # Allowed: herdr reconnect backoff, and run()'s wait while a subprocess is alive (try_wait + deadline).
 poll="$(grep -E 'thread::sleep' <<<"$prod" | grep -vE 'backoff|try_wait')"
 [ -z "$poll" ] && pass "no polling sleeps" || { fail "sleep outside reconnect backoff (polling?)"; echo "$poll"; }
@@ -53,7 +53,7 @@ poll="$(grep -E 'thread::sleep' <<<"$prod" | grep -vE 'backoff|try_wait')"
 # Catalog: card titles (first `seg("…")`, or `mark("Name")` = "⌁ Name", of Card::new / `let mut title`) in ui.rs
 # == '## ' headings in cards.md, same order.
 code_titles="$(awk '/#\[cfg\(test\)\]/{exit}{print}' "$UI" | perl -ne 'while (/(?:Card::new\("[^"]+", \[?|let mut title = )(?:vec!\[seg\("([^"]+)"|mark\("([^"]+)")/g) { print defined $1 ? "$1\n" : "⌁ $2\n" }' | uniq)"
-doc_titles="$(grep -oP '^## \K.+' "$CARDS")"
+doc_titles="$(awk '/^## / {sub(/^## /, ""); print}' "$CARDS")"
 if [ "$code_titles" = "$doc_titles" ]; then pass "card catalog in sync ($(wc -l <<<"$code_titles") cards)"; else
   fail "card catalog out of sync: update references/cards.md"; diff <(echo "$doc_titles") <(echo "$code_titles") | sed 's/^/      /'; fi
 

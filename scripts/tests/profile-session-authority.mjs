@@ -2,9 +2,9 @@
 // Isolated native lifecycle + authority + launch routing through the gs3 socket.
 // GENTLE_PI_TEST_ROOT and JITI_PATH are supplied by the caller, never installed paths.
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { createFixtures } from "./profile-test-fixtures.mjs";
 import { fileURLToPath } from "node:url";
 import net from "node:net";
 
@@ -19,8 +19,9 @@ const [integration, authority, freeze, bundled] = await Promise.all([
   load(join(root, "lib/session-profile-freeze.ts")),
   load(join(root, "lib/gentle-shell-bundled.ts")),
 ]);
-const scratch = mkdtempSync(join(tmpdir(), "gs3-native-"));
-const sockets = mkdtempSync("/tmp/gs3n-");
+const fixtures = createFixtures();
+const scratch = fixtures.scratch;
+const sockets = fixtures.socketBase;
 const prefix = join(scratch, "prefix");
 const home = join(prefix, "config/gentle-ai");
 mkdirSync(home, { recursive: true });
@@ -147,5 +148,5 @@ try {
 } finally {
   await fire("session_shutdown"); owner.shutdown(manager, { reason: "quit" });
   bundled.setBundledInstallForTesting(undefined);
-  rmSync(scratch, { recursive: true, force: true }); rmSync(sockets, { recursive: true, force: true });
+  fixtures.cleanup();
 }

@@ -6,7 +6,7 @@
 import { createRequire } from "node:module";
 import net from "node:net";
 import { mkdtempSync, writeFileSync, rmSync, statSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createFixtures } from "./profile-test-fixtures.mjs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -29,8 +29,8 @@ async function loadExtension() {
 const PANE = "w9:pZ";
 // Kept short on purpose: unix socket paths cap near 104 bytes, and an isolated runner points this
 // at its own short scratch directory through the same variable the extension reads.
-const ownSocketBase = !process.env.GS3_PROFILE_SOCKET_DIR;
-const SOCKET_BASE = process.env.GS3_PROFILE_SOCKET_DIR || mkdtempSync("/tmp/gs3s-");
+const fixtures = createFixtures();
+const SOCKET_BASE = fixtures.socketBase;
 process.env.GS3_PROFILE_SOCKET_DIR = SOCKET_BASE;
 const socketOf = (pane) => join(SOCKET_BASE, `gs3-profile-${process.getuid()}-${pane}.sock`);
 const SOCKET = socketOf(PANE);
@@ -60,7 +60,7 @@ function check(name, condition, detail) {
   else { failed += 1; console.log(`FAIL ${name}${detail ? `: ${detail}` : ""}`); }
 }
 
-const fixture = mkdtempSync(join(tmpdir(), "gs3-profile-server.XXXXXX"));
+const fixture = mkdtempSync(join(fixtures.scratch, "cfg-"));
 process.env.GENTLE_PI_CONFIG_HOME = fixture;
 delete process.env.GENTLE_SHELL_PREFIX;
 delete process.env.GENTLE_SHELL_CONFIG_HOME;
@@ -227,7 +227,7 @@ try {
   // MAIN · Agente: the rail is told both ends of a turn. Only agent_start used to be forwarded, so
   // the last line kept claiming a turn was running long after it had finished.
   process.argv = ["node", "agent", "--gs3-herdr-pane", PANE];
-  const agentDir = mkdtempSync("/tmp/gs3-agent-events.XXXXXX");
+  const agentDir = SOCKET_BASE;
   process.env.GS3_AGENT_EVENT_DIR = agentDir;
   const pushed = [];
   const agentServer = net.createServer((socket) => {
@@ -247,13 +247,12 @@ try {
   check("agent_start reports the turn running", pushed[0]?.type === "working" && pushed[0]?.text === "turno en marcha", JSON.stringify(pushed));
   check("agent_settled reports the turn finished", pushed[1]?.type === "idle" && pushed[1]?.text === "turno terminado", JSON.stringify(pushed));
   check("every pushed event carries the emitter's time", pushed.length === 2 && pushed.every((e) => Number.isFinite(e.ts) && e.ts > 0), JSON.stringify(pushed));
-  rmSync(agentDir, { recursive: true, force: true });
 } catch (error) {
   failed += 1;
   console.log(`FAIL harness crashed: ${error?.stack ?? error}`);
 } finally {
   rmSync(fixture, { recursive: true, force: true });
-  if (ownSocketBase) rmSync(SOCKET_BASE, { recursive: true, force: true });
+  fixtures.cleanup();
 }
 
 console.log(`${passed} passed, ${failed} failed`);
