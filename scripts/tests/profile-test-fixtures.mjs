@@ -1,10 +1,9 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 // The caller owns the root; only our unique child is ever removed.
 export function createFixtures() {
-  const root = realpathSync(process.env.GS3_PROFILE_SOCKET_DIR || tmpdir());
+  const root = realpathSync(process.env.GS3_PROFILE_SOCKET_DIR || '/tmp');
   // mkdtemp adds six characters. Include the longest socket name used by either harness.
   const longest = join(root, 'g3-XXXXXX', `gs3-profile-${process.getuid()}-native.sock`);
   if (Buffer.byteLength(longest, 'utf8') >= 104) {
