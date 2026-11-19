@@ -29,7 +29,8 @@ async function loadExtension() {
 const PANE = "w9:pZ";
 // Kept short on purpose: unix socket paths cap near 104 bytes, and an isolated runner points this
 // at its own short scratch directory through the same variable the extension reads.
-const SOCKET_BASE = process.env.GS3_PROFILE_SOCKET_DIR || "/tmp";
+const ownSocketBase = !process.env.GS3_PROFILE_SOCKET_DIR;
+const SOCKET_BASE = process.env.GS3_PROFILE_SOCKET_DIR || mkdtempSync("/tmp/gs3s-");
 process.env.GS3_PROFILE_SOCKET_DIR = SOCKET_BASE;
 const socketOf = (pane) => join(SOCKET_BASE, `gs3-profile-${process.getuid()}-${pane}.sock`);
 const SOCKET = socketOf(PANE);
@@ -61,6 +62,8 @@ function check(name, condition, detail) {
 
 const fixture = mkdtempSync(join(tmpdir(), "gs3-profile-server.XXXXXX"));
 process.env.GENTLE_PI_CONFIG_HOME = fixture;
+delete process.env.GENTLE_SHELL_PREFIX;
+delete process.env.GENTLE_SHELL_CONFIG_HOME;
 writeFileSync(join(fixture, "profiles.json"), JSON.stringify({
   kind: "gentle-pi.agent_model_profiles",
   version: 1,
@@ -82,10 +85,25 @@ process.argv = ["node", "agent", "--gs3-herdr-pane", PANE];
 const registered = new Set();
 const commands = new Set();
 const setModelCalls = [];
+let ownerSelection = null;
+const lifecycle = { version: 1, owners: new WeakMap(), transfers: new Set() };
+globalThis[Symbol.for("gentle-pi.session-profile.lifecycle")] = lifecycle;
 const fakePi = {
   // The extension registers a command and subscribes to events now that it also pushes to the rail.
   registerCommand: (name) => { commands.add(name); },
-  events: { on: () => {} },
+  events: { on: () => {}, emit: (channel, request) => {
+    if (channel !== "gentle:desktop:profiles-service") return;
+    request.respond({ schema: "gentle-pi.desktop-profiles-service/v1", dispose() {},
+      async apply({ profile, mode }) {
+        if (mode !== "session" || !["alpha", "beta"].includes(profile)) return { status: "unknown_profile" };
+        ownerSelection = { name: profile, origin: "user", modelProfiles: profile === "alpha" ? {
+          orchestrator: { model: "provider/alpha-host" }, explore: { model: "provider/alpha-explore" },
+        } : { explore: { model: "provider/beta-explore" } } };
+        globalThis[BINDINGS].set("sess-test-1", ownerSelection);
+        return { status: "applied", notes: [{ level: "info", text: "This session now runs on provider/alpha-host." }] };
+      },
+    });
+  } },
   registerFlag: (name) => { registered.add(name); },
   getFlag: () => undefined,
   on: (event, handler) => { (handlers[event] ??= []).push(handler); },
@@ -99,7 +117,11 @@ async function fire(event, ctx) {
 try {
   const install = await loadExtension();
   check("extension default export is a function", typeof install === "function");
-  install(fakePi);
+  const nativeRoot = process.env.GENTLE_PI_TEST_ROOT;
+  if (!nativeRoot || !process.env.JITI_PATH) throw new Error("GENTLE_PI_TEST_ROOT and JITI_PATH must name the isolated test's native package and Jiti resolver");
+  const { createJiti } = await import(process.env.JITI_PATH);
+  const loader = createJiti(import.meta.url);
+  install(fakePi, { root: nativeRoot, load: (path) => loader.import(path) });
   // The herdr-session bridge owns the gs3-herdr-pane flag; a second registration is a loader
   // conflict ("Flag \"--gs3-herdr-pane\" conflicts with ..."), so this extension registers
   // nothing and reads the launcher's argument from argv instead.
@@ -110,8 +132,9 @@ try {
   const ctx = {
     mode: "tui",
     modelRegistry: { find: (provider, id) => provider === model.provider && id === model.id ? model : undefined },
-    sessionManager: { getSessionId: () => "sess-test-1", getSessionFile: () => "/tmp/sess-test-1.jsonl" },
+    sessionManager: { getSessionId: () => "sess-test-1", getSessionFile: () => join(fixture, "session.jsonl"), getBranch: () => [{ type: "custom", customType: "gentle-pi.session-profile/v1" }] },
   };
+  lifecycle.owners.set(ctx.sessionManager, { attachment: { refresh: () => ({ state: ownerSelection ? { status: "bound", binding: ownerSelection } : { status: "absent" } }) } });
   await fire("session_start", ctx);
   await new Promise((resolve) => setTimeout(resolve, 150));
 
@@ -131,11 +154,30 @@ try {
   const binding = globalThis[BINDINGS].get("sess-test-1");
   check("binding recorded for the session", binding?.name === "alpha" && binding?.origin === "user"
     && binding?.modelProfiles?.explore?.model === "provider/alpha-explore", JSON.stringify(binding));
-  check("live model switched to the orchestrator route", setModelCalls.length === 1
-    && setModelCalls[0] === model, JSON.stringify(setModelCalls));
+  check("extension does not switch the model outside the owner", setModelCalls.length === 0, JSON.stringify(setModelCalls));
 
   reply = await request({ id: "3", method: "get", params: {} });
   check("get after use reports the binding", reply?.result?.profile?.name === "alpha", JSON.stringify(reply));
+  writeFileSync(join(fixture, "session.jsonl"), "");
+  ctx.sessionManager.getBranch = () => [];
+  reply = await request({ id: "branch", method: "get", params: {} });
+  check("saved profile-less branch has no binding", reply?.result?.profile === null, JSON.stringify(reply));
+  ctx.sessionManager.getBranch = () => [{ type: "custom", customType: "gentle-pi.session-profile/v1" }];
+
+  // A native launch revalidates the process binding against session-owned authority.
+  // This fake owner has no accepted selection until its service is invoked.
+  if (ownerSelection === null) globalThis[BINDINGS].delete("sess-test-1");
+  else globalThis[BINDINGS].set("sess-test-1", ownerSelection);
+  reply = await request({ id: "authority", method: "get", params: {} });
+  check("selection survives owner revalidation before the next explorer", reply?.result?.profile?.name === "alpha", JSON.stringify(reply));
+  process.env.GENTLE_SHELL_PREFIX = join(fixture, "not-a-bundle");
+  reply = await request({ id: "prefix", method: "use", params: { name: "alpha" } });
+  check("an unrelated prefix does not hide the effective catalog", reply?.result?.ok === true, JSON.stringify(reply));
+  delete process.env.GENTLE_SHELL_PREFIX;
+  reply = await request({ id: "switch", method: "use", params: { name: "beta" } });
+  check("second selection changes the explorer snapshot", reply?.result?.profile?.models?.explore?.model === "provider/beta-explore", JSON.stringify(reply));
+  reply = await request({ id: "switch-back", method: "use", params: { name: "alpha" } });
+  check("switching back changes the explorer snapshot", reply?.result?.profile?.models?.explore?.model === "provider/alpha-explore", JSON.stringify(reply));
 
   reply = await request({ id: "4", method: "use", params: { name: "missing" } });
   check("use with an unknown name fails", reply?.result?.ok === false
@@ -211,6 +253,7 @@ try {
   console.log(`FAIL harness crashed: ${error?.stack ?? error}`);
 } finally {
   rmSync(fixture, { recursive: true, force: true });
+  if (ownSocketBase) rmSync(SOCKET_BASE, { recursive: true, force: true });
 }
 
 console.log(`${passed} passed, ${failed} failed`);

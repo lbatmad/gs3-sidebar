@@ -1409,6 +1409,9 @@ fn profiles_card(s: &State, w: usize) -> Card {
         if profile["live"].as_str()==Some("failed") {
             c.row(vec![seg("  switch en vivo falló · sigue el modelo anterior", Coral)], vec![]);
         }
+        if profile["live"].as_str()==Some("unknown") {
+            c.row(vec![seg("  modelo en vivo sin confirmar", Coral)], vec![]);
+        }
         let models = &profile["models"];
         let host = models["orchestrator"]["model"].as_str().unwrap_or("");
         let host_tier = models["orchestrator"]["tier"].as_str().unwrap_or("");
@@ -2840,6 +2843,9 @@ mod tests {
         })));
         let l = on(&s, Tab::Prof, 60);
         assert!(l.iter().any(|l| l.contains("switch en vivo falló")), "el fallo del switch se muestra: {l:#?}");
+        s.profile_channel = Some(Some(serde_json::json!({"name":"beta","live":"unknown","models":{"orchestrator":{"model":"p/beta-host"}}})));
+        let l = on(&s, Tab::Prof, 60);
+        assert!(l.iter().any(|l| l.contains("modelo en vivo sin confirmar")));
         // A successful or absent outcome adds no noise.
         s.profile_channel = Some(Some(serde_json::json!({"name":"beta","live":"switched","models":{}})));
         let l = on(&s, Tab::Prof, 60);

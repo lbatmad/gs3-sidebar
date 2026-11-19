@@ -16,26 +16,46 @@
  *       → {"result":{"ok":true,"profile":{name, models}}}
  *       → {"result":{"ok":false,"error":"..","names":[..]}}
  *
- * "use" binds the profile to this session exactly like /gentle:profiles'
- * "Use in this session" action (u): it writes {name, origin: "user",
- * modelProfiles} into gentle-pi's process-wide session binding map
- * (Symbol.for("gentle-pi:session-profile-bindings"), the same store the
- * profile-use extension writes) and, when the profile has an orchestrator
- * model, switches the live model via pi.setModel().
- *
- * Nothing is written to disk: no repo declarations, no clone pins, no global
- * routing. Names travel as JSON data, never as command text.
+ * "use" requests the native profiles owner's session action. The owner may
+ * persist a session snapshot; this channel never writes shared routing or
+ * sends profile names as command text.
  *
  * The socket base is fixed /tmp on purpose: the bundled shell rebuilds the
  * environment, so TMPDIR differs between the rail and the agent process.
  */
 import net from "node:net";
 import { readFileSync, unlinkSync, chmodSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { homedir } from "node:os";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-const BINDINGS_SYMBOL_KEY = "gentle-pi:session-profile-bindings";
+type NativeSeams = {
+	resolveGentlePiConfigHome(env: NodeJS.ProcessEnv, home: string): string;
+	readSessionProfileAuthority(manager: unknown): { available: boolean; binding?: { name: string; modelProfiles: ModelConfig } };
+};
+
+// Normal Pi calls the factory with only pi. The explicit loader is for isolated tests.
+async function nativeSeams(test?: { root: string; load(path: string): Promise<any> }): Promise<NativeSeams | undefined> {
+	try {
+		let root: string, load: (path: string) => Promise<any>;
+		if (test) ({ root, load } = test);
+		else {
+			const runtime = createRequire(process.argv[1]);
+			root = dirname(runtime.resolve("gentle-pi/package.json"));
+			const { createJiti } = await import(pathToFileURL(runtime.resolve("jiti")).href);
+			const jiti = createJiti(pathToFileURL(join(root, "package.json")).href);
+			load = (path) => jiti.import(pathToFileURL(path).href);
+		}
+		const [config, authority] = await Promise.all([
+			load(join(root, "lib", "gentle-shell-bundled.ts")),
+			load(join(root, "lib", "session-profile-authority.ts")),
+		]);
+		if (typeof config.resolveGentlePiConfigHome !== "function" || typeof authority.readSessionProfileAuthority !== "function") return undefined;
+		return { resolveGentlePiConfigHome: config.resolveGentlePiConfigHome, readSessionProfileAuthority: authority.readSessionProfileAuthority };
+	} catch { return undefined; }
+}
 // Fixed /tmp by default: the bundled shell rebuilds the environment, so TMPDIR differs between
 // the rail and the agent process. GS3_PROFILE_SOCKET_DIR lets an isolated runner point both sides
 // at a short scratch directory (unix socket paths cap at ~104 bytes).
@@ -49,32 +69,28 @@ interface RoutingEntry {
 }
 type ModelConfig = Record<string, RoutingEntry>;
 
-function configHome(): string {
-	return process.env.GENTLE_PI_CONFIG_HOME ?? join(homedir(), ".pi", "gentle-ai");
+function readProfiles(native: NativeSeams): { names: string[] } | undefined {
+	try {
+		const home = native.resolveGentlePiConfigHome(process.env, homedir());
+		const store = JSON.parse(readFileSync(join(home, "profiles.json"), "utf8"));
+		if (!store || store.kind !== "gentle-pi.agent_model_profiles" || store.version !== 1 || !store.profiles || typeof store.profiles !== "object" || Array.isArray(store.profiles)) return undefined;
+		return { names: Object.keys(store.profiles) };
+	} catch { return undefined; }
 }
 
-function readProfiles(): { names: string[]; profiles: Record<string, ModelConfig> } | undefined {
-	let raw: string;
-	try {
-		raw = readFileSync(join(configHome(), "profiles.json"), "utf8");
-	} catch {
-		return undefined;
-	}
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch {
-		return undefined;
-	}
-	const profiles = (parsed as { profiles?: unknown }).profiles;
-	if (typeof profiles !== "object" || profiles === null) return undefined;
-	return { names: Object.keys(profiles), profiles: profiles as Record<string, ModelConfig> };
-}
-
-function bindingsStore(): Map<string, unknown> | undefined {
-	const holder = globalThis as unknown as Record<symbol, unknown>;
-	const value = holder[Symbol.for(BINDINGS_SYMBOL_KEY)];
-	return value instanceof Map ? (value as Map<string, unknown>) : undefined;
+type OwnerService = { schema: string; apply(request: { profile: string; mode: "session" }): Promise<{ status: string; notes?: Array<{ level: string; text: string }> }>; dispose(): void };
+function discover(pi: ExtensionAPI, context: ExtensionContext): Promise<OwnerService | undefined> {
+	return new Promise((resolve) => {
+		let settled = false;
+		const timer = setTimeout(() => { settled = true; resolve(undefined); }, 100);
+		const respond = (value: OwnerService) => {
+			if (!value || value.schema !== "gentle-pi.desktop-profiles-service/v1" || typeof value.apply !== "function" || typeof value.dispose !== "function") return;
+			if (settled) { try { value.dispose(); } catch {} return; }
+			settled = true; clearTimeout(timer); resolve(value);
+		};
+		try { pi.events.emit("gentle:desktop:profiles-service", { context, respond }); }
+		catch { settled = true; clearTimeout(timer); resolve(undefined); }
+	});
 }
 
 /**
@@ -133,24 +149,29 @@ function pushAgentEvent(pane: string, type: "blocked" | "working" | "idle" | "no
 	});
 }
 
-export default function profileChannelExtension(pi: ExtensionAPI): void {
+export default function profileChannelExtension(pi: ExtensionAPI, test?: { root: string; load(path: string): Promise<any> }): void {
+	const native = nativeSeams(test);
 	// The bridge owns the gs3-herdr-pane flag; this extension registers nothing of its own
 	// (a second registration is the loader conflict this file used to trigger) and reads the
 	// pane from argv instead.
 	let server: net.Server | undefined;
 	let serving = "";
 	let sessionId: string | undefined;
-	let setModel: ((model: string) => Promise<boolean> | boolean) | undefined;
+	let context: ExtensionContext | undefined;
+	let epoch = 0;
+	let busy = false;
 
-	function currentBinding(): { name: string; models: ModelConfig } | null {
-		if (sessionId === undefined) return null;
-		const bindings = bindingsStore();
-		const entry = bindings?.get(sessionId) as { name?: unknown } | undefined;
-		if (!entry || typeof entry.name !== "string") return null;
-		const store = readProfiles();
-		const models = store?.profiles[entry.name];
-		if (!models) return null;
-		return { name: entry.name, models };
+	async function currentBinding(): Promise<{ name: string; models: ModelConfig } | null | undefined> {
+		try {
+			const host = context, manager = host?.sessionManager, seams = await native;
+			if (!seams || !manager || context !== host || manager.getSessionId() !== sessionId) return undefined;
+			const file = manager.getSessionFile();
+			const result = seams.readSessionProfileAuthority(manager);
+			if (context !== host || manager.getSessionId() !== sessionId || manager.getSessionFile() !== file || result?.available !== true) return undefined;
+			if (!result.binding) return null;
+			if (typeof result.binding.name !== "string" || !result.binding.modelProfiles || typeof result.binding.modelProfiles !== "object") return undefined;
+			return { name: result.binding.name, models: result.binding.modelProfiles };
+		} catch { return undefined; }
 	}
 
 	async function handle(request: unknown, socket: net.Socket): Promise<void> {
@@ -158,17 +179,27 @@ export default function profileChannelExtension(pi: ExtensionAPI): void {
 		const method = (request as { method?: unknown })?.method;
 		const params = (request as { params?: Record<string, unknown> })?.params ?? {};
 		if (method === "get") {
-			reply(socket, { id, result: { profile: currentBinding() } });
+			const profile = await currentBinding();
+			if (profile === undefined) reply(socket, { id, error: { message: "profile authority unavailable" } });
+			else reply(socket, { id, result: { profile } });
 			return;
 		}
 		if (method === "use") {
-			const store = readProfiles();
+			const host = context, requestEpoch = epoch, manager = host?.sessionManager;
+			let requestSession: string | undefined, requestFile: string | undefined;
+			try { requestSession = manager?.getSessionId(); requestFile = manager?.getSessionFile(); } catch { /* unavailable */ }
+			const current = () => {
+				try { return !!manager && !!requestSession && requestSession === sessionId && epoch === requestEpoch && context === host && manager.getSessionId() === requestSession && manager.getSessionFile() === requestFile; }
+				catch { return false; }
+			};
+			const seams = await native;
+			const store = seams && readProfiles(seams);
 			if (!store) {
 				reply(socket, { id, result: { ok: false, error: "no store" } });
 				return;
 			}
 			const name = params.name;
-			if (typeof name !== "string" || !Object.prototype.hasOwnProperty.call(store.profiles, name)) {
+			if (typeof name !== "string" || !store.names.includes(name)) {
 				reply(socket, { id, result: { ok: false, error: "not found", names: store.names } });
 				return;
 			}
@@ -176,30 +207,26 @@ export default function profileChannelExtension(pi: ExtensionAPI): void {
 				reply(socket, { id, result: { ok: false, error: "no session id" } });
 				return;
 			}
-			const bindings = bindingsStore();
-			if (!bindings) {
-				reply(socket, { id, result: { ok: false, error: "binding store unavailable" } });
-				return;
-			}
-			const models = store.profiles[name]!;
-			bindings.set(sessionId, { name, origin: "user", modelProfiles: models });
-			// A profile with an orchestrator route switches the live model, mirroring the
-			// panel's live orchestrator switch. The switch is awaited and its real outcome
-			// travels with the reply: reporting "loaded" while the session kept the previous
-			// model would make the rail claim a switch that never happened.
-			const orchestrator = models["orchestrator"];
-			let live: "switched" | "failed" | "none" = "none";
-			if (typeof orchestrator?.model === "string" && orchestrator.model.length > 0) {
-				live = "failed";
-				if (setModel) {
-					try {
-						if (await setModel(orchestrator.model)) live = "switched";
-					} catch {
-						live = "failed";
-					}
-				}
-			}
-			reply(socket, { id, result: { ok: true, live, profile: { name, models } } });
+			if (busy || !host) { reply(socket, { id, result: { ok: false, error: busy ? "busy" : "unavailable" } }); return; }
+			if (!current()) { reply(socket, { id, result: { ok: false, error: "stale session" } }); return; }
+			busy = true;
+			let service: OwnerService | undefined;
+			try {
+				service = await discover(pi, host);
+				if (!current()) { reply(socket, { id, result: { ok: false, error: "stale session" } }); return; }
+				if (!service) { reply(socket, { id, result: { ok: false, error: "unavailable" } }); return; }
+				const result = await service.apply({ profile: name, mode: "session" });
+				if (!current()) { reply(socket, { id, result: { ok: false, error: "stale session" } }); return; }
+				if (result?.status !== "applied") { reply(socket, { id, result: { ok: false, error: result?.status ?? "unavailable" } }); return; }
+				const profile = await currentBinding();
+				if (!current()) { reply(socket, { id, result: { ok: false, error: "stale session" } }); return; }
+				if (!profile || profile.name !== name) { reply(socket, { id, result: { ok: false, error: "authority unavailable" } }); return; }
+				// The owner's result has no structured live-model outcome. Never infer it
+				// from translated human-facing notice text.
+				const live = profile.models.orchestrator?.model ? "unknown" : "none";
+				reply(socket, { id, result: { ok: true, live, profile } });
+			} catch { reply(socket, { id, result: { ok: false, error: "unavailable" } }); }
+			finally { try { service?.dispose(); } catch {} busy = false; }
 			return;
 		}
 		reply(socket, { id, error: { message: "unknown method" } });
@@ -298,17 +325,8 @@ export default function profileChannelExtension(pi: ExtensionAPI): void {
 		} catch {
 			sessionId = undefined;
 		}
-		setModel = async (route: string) => {
-			const separator = route.indexOf("/");
-			if (separator <= 0 || separator === route.length - 1) return false;
-			const model = ctx.modelRegistry.find(route.slice(0, separator), route.slice(separator + 1));
-			if (!model) return false;
-			try {
-				return await pi.setModel(model);
-			} catch {
-				return false;
-			}
-		};
+		context = ctx;
+		epoch++;
 		const pane = paneFromArgv();
 		if (pane === undefined) return;
 		start(pane);
@@ -348,5 +366,5 @@ export default function profileChannelExtension(pi: ExtensionAPI): void {
 		const pane = paneFromArgv();
 		if (pane !== undefined) void pushAgentEvent(pane, "idle", event?.aborted ? "turno cancelado" : "turno terminado", undefined);
 	});
-	pi.on("session_shutdown", () => stop());
+	pi.on("session_shutdown", () => { epoch++; context = undefined; sessionId = undefined; stop(); });
 }

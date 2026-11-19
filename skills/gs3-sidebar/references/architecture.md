@@ -14,6 +14,8 @@
 | `gs3/hud/README.md`, `gs3/README.md` | user docs (layout table, refresh table). |
 | `odd/tasks/gs3-sidecar.md` | specs S1–S8 and log; S6 = look, S7 = read-only keys. |
 
+Session-profile selection: the Pi socket adapter resolves the running runtime's native config-home and session-authority functions, then requests the native desktop profiles service in session mode. It rejects missing/invalid stores and stale session identities; the native owner alone appends the snapshot. The isolated harness composes the native lifecycle and routing modules, not the full Gentle AI extension handler.
+
 Model-picker control exception (S1): every row drawn by `model_section` maps to `Action::ModelPicker`; the dim Status `▸` is an additional button hint. Pure `act()` sets `Ui.open_picker`. Main consumes/clears it and sends a timestamp to `sources::model_picker`, a dedicated latest-request worker bound to the startup socket/pane. It discards triggers within 1 s of the last attempt, calls `pane.focus {pane_id}` then `pane.send_keys {pane_id, keys:["f9"]}` via `request()` (3 s read/write timeouts), and stops silently on failure. No control in `--once`, no arbitrary keys or alternate pane. Doctor permits exactly those two fixed builder entries.
 
 Screenshot exception (`odd/tasks/gs3-flameshot-button.md`): `sources/screenshot.rs` runs one worker; `Action::Screenshot` sets `Ui.screenshot`, `main` forwards it, the worker spawns `flatpak run --branch=stable --arch=x86_64 --command=flameshot org.flameshot.Flameshot gui` detached (stdio null, own process group), ≥1 s apart.
