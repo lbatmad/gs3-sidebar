@@ -56,6 +56,12 @@ code_titles="$(awk '/#\[cfg\(test\)\]/{exit}{print}' "$UI" | perl -ne 'while (/(
 doc_titles="$(awk '/^## / {sub(/^## /, ""); print}' "$CARDS")"
 if [ "$code_titles" = "$doc_titles" ]; then pass "card catalog in sync ($(wc -l <<<"$code_titles") cards)"; else
   fail "card catalog out of sync: update references/cards.md"; diff <(echo "$doc_titles") <(echo "$code_titles") | sed 's/^/      /'; fi
+# Render classification: the return type decides whether a card may be absent. `-> Card` always
+# renders, so a missing one is a defect; `-> Option<Card>` is state-dependent and the empty-state
+# snapshot may legitimately leave it out. Titles use the catalog rule above, one per fn.
+card_kinds="$(awk '/#\[cfg\(test\)\]/{exit}{print}' "$UI" | perl -0777 -ne 'for my $c (split /(?=^fn )/m) { next unless $c =~ /^fn\s+\w+/; my $k = $c =~ /->\s*Option<Card>/ ? "optional" : $c =~ /->\s*Card\b/ ? "always" : next; next unless $c =~ /(?:Card::new\("[^"]+", \[?|let mut title = )(?:vec!\[seg\("([^"]+)"|mark\("([^"]+)")/; print "$k\t", (defined $1 ? $1 : "⌁ $2"), "\n"; }')"
+always_titles="$(awk -F'\t' '$1=="always"{print $2}' <<<"$card_kinds" | uniq)"
+optional_titles="$(awk -F'\t' '$1=="optional"{print $2}' <<<"$card_kinds" | uniq)"
 
 # Render: plain snapshot of every tab without herdr; every framed line is 1 pad + 40-column card.
 if [ -x "$BIN" ]; then
@@ -70,8 +76,10 @@ for i,l in enumerate(sys.argv[1].splitlines()):
 EOF
 )"
     [ -z "$bad_w" ] && pass "--once render: every tab fits 42 columns, cards double-framed" || { fail "--once render width/frame"; echo "$bad_w" | head; }
-    missing="$(while read -r t; do grep -qF "$t" <<<"$snap" || echo "$t"; done <<<"$doc_titles")"
-    [ -z "$missing" ] && pass "--once shows every catalog card" || fail "--once missing cards: $(tr '\n' ' ' <<<"$missing")"
+    missing="$(while IFS= read -r t; do [ -n "$t" ] || continue; grep -qF "$t" <<<"$snap" || printf '%s\n' "$t"; done <<<"$always_titles")"
+    [ -z "$missing" ] && pass "--once shows every unconditional card ($(grep -c . <<<"$always_titles"))" || fail "--once missing cards: $(tr '\n' ' ' <<<"$missing")"
+    absent="$(while IFS= read -r t; do [ -n "$t" ] || continue; grep -qF "$t" <<<"$snap" || printf '%s\n' "$t"; done <<<"$optional_titles")"
+    [ -z "$absent" ] || warn "conditional cards not in the empty-state render: $(tr '\n' ' ' <<<"$absent")"
   else fail "--once exited $rc"; fi
 else warn "binary not built: $BIN"; fi
 

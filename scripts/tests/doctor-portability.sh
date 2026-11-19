@@ -7,8 +7,8 @@ mkdir -p "$repo/gs3/hud/src/sources" "$repo/gs3/bin" "$skill/scripts" "$skill/re
 cp skills/gs3-sidebar/scripts/doctor.sh "$skill/scripts/doctor.sh"
 printf '#!/bin/bash\n' > "$repo/gs3/bin/gs3"
 printf '' > "$repo/gs3/hud/src/core.rs"
-printf 'Card::new("x", vec![seg("Title", tone)])\n' > "$repo/gs3/hud/src/ui.rs"
-printf '## Title\n' > "$skill/references/cards.md"
+printf 'fn demo_card(s:&State,w:usize)->Card{\n    let mut c=Card::new("x", vec![seg("Title", tone)]);\n}\nfn state_card(s:&State,w:usize)->Option<Card>{\n    let mut c = Card::new("c", mark("Cond", tone));\n}\n' > "$repo/gs3/hud/src/ui.rs"
+printf '## Title\n## ⌁ Cond\n' > "$skill/references/cards.md"
 printf 'fs::write(&tmp, body).and_then(|_| fs::rename(&tmp, path))\n' > "$repo/gs3/hud/src/config.rs"
 printf '("pane.focus",json!({"pane_id":id})),\n("pane.send_keys",json!({"pane_id":id,"keys":["f9"]})),\n' > "$repo/gs3/hud/src/sources.rs"
 printf 'x // voice-token-save\nx // voice-token-rename\nx // voice-gear-spawn\n' > "$repo/gs3/hud/src/sources/voice.rs"
@@ -38,6 +38,23 @@ grep -qF 'unexpected process spawn:' "$root/out" || fail 'spawn missing'
 grep -qF 'FAIL  secret guard' "$root/out" || fail 'secret guard'
 grep -qF 'FAIL  sleep outside reconnect backoff' "$root/out" || fail 'sleep guard'
 [ "$(grep -c 'unsafe15' "$root/out")" = 2 ] || fail 'diagnostics truncated'
+# Cards: a `Card` fn always renders, an `Option<Card>` fn may legitimately be absent.
+grep -qF 'PASS  --once shows every unconditional card' "$root/out" || fail 'unconditional card render check'
+grep -qF 'WARN  conditional cards not in the empty-state render: ⌁ Cond' "$root/out" || fail 'conditional card warning'
+[ "$(grep -c 'WARN  conditional cards not in the empty-state render:' "$root/out")" = 1 ] || fail 'one WARN per absent conditional set'
+! grep -q 'FAIL  --once missing cards' "$root/out" || fail 'conditional absence reported as FAIL'
+# An unconditional card that does not render is still a failure: the guard must bite.
+printf '#!/bin/bash\nprintf "sin tarjetas\\n"\n' > "$target/release/gs3-hud"
+chmod +x "$target/release/gs3-hud"
+set +e
+PATH="$tools:$PATH" GS3_REPO="$repo" CARGO_TARGET_DIR="$target" bash "$skill/scripts/doctor.sh" --quick > "$root/out" 2> "$root/err"
+rc=$?
+set -e
+[ "$rc" = 1 ] || fail "hidden unconditional card exit $rc"
+[ ! -s "$root/err" ] || fail 'hidden unconditional card stderr'
+grep -qF 'FAIL  --once missing cards: Title' "$root/out" || fail 'hidden unconditional card not diagnosed'
+printf '#!/bin/bash\nprintf "Title\\n"\n' > "$target/release/gs3-hud"
+chmod +x "$target/release/gs3-hud"
 # A newly introduced write must also be diagnosed without modifying it.
 printf 'fs::write("fresh", x);\n' > "$repo/gs3/hud/src/unsafe.rs"
 cp "$repo/gs3/hud/src/unsafe.rs" "$root/before"

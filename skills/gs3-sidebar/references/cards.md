@@ -1,6 +1,6 @@
 # Card catalog
 
-`doctor.sh` compares the `## <Title>` headings below with the first `seg("<Title>"` of each `Card::new(...)` / `let mut title = vec![...]` in `gs3/hud/src/ui.rs` (production part, file order). Keep them in sync in the same commit.
+`doctor.sh` compares the `## <Title>` headings below with the first `seg("<Title>"` of each `Card::new(...)` / `let mut title = vec![...]` in `gs3/hud/src/ui.rs` (production part, file order). Keep them in sync in the same commit. The return type also matters: the title of a `-> Card` function must appear in the `--once` snapshot, while a `-> Option<Card>` one is state-dependent and may be absent there (the doctor warns instead of failing).
 
 **Rail layout** (CUTE sidebar, pi-cinlodev-cute `sidebar-rail-builder.ts`):
 
@@ -25,6 +25,14 @@
 - Tab 1:MAIN. Title `⌁ Todos · {done} of {total}`. One entry per task: `✓` mint + dim title (done), `◉` gold + pinkBright title (in progress), `○` dim + text title (pending); titles word-wrap with a 2-space indent (words wider than the row are cut). In-progress notes follow dimmed as `  ↳ note` (continuation `    `). Empty list: `sin tareas en esta sesión`. Long lists scroll with the body (wheel).
 - Data: `Session.todos`, the latest session JSONL `message` with `role=="toolResult"`, `toolName=="todo"` → `details.gentleTodo.tasks` (`normalizeTask`: non-empty title required, unknown status → pending). `custom_message` entries are ignored.
 
+## ⌁ Agente
+- Tab 1:MAIN, only while the session process has pushed something. Rows, newest first at most five with the emitter's age on the right (`hace Ns/m/h/d`): `◉` coral blocked, `●` gold working, `○` dim idle, `✎` cyan note (`/gs3 note`) + its text. An event the emitter dated older than five minutes is dropped on the rail's own clock, so a finished turn stops claiming to run, and an undated one expires with the rest. Channel down: `◌ canal de eventos no disponible` + `extensión`; nothing arrived: no card at all.
+- Data: `State.agent_events` from the agent socket, treated as untrusted input: malformed, oversized, unknown-type and control-laden lines are dropped and nothing is written back.
+
+## ⌁ Historial
+- Tab 1:MAIN, only once the session directory was read (`state.costs`). Rows: `gasto hoy` + cost, `· 7 días` + cost; `ctx ` + a sparkline `▁…█` (8 levels) of the last 24 turns' total tokens with `compactaciones N` on the right when there were any, or `ctx sin tendencia`; then up to six `sesión MM-DD` rows with each session's own cost.
+- Read-only and nothing is clickable. Bounded read: the 30 newest session files, no symlinks, 16 MiB each; `usage.cost.total` grouped by UTC day from the file names; refreshed on session binding and `r`.
+
 ## ⎇ git graph
 - Tab 2:GIT, id `git`. Title bar `[ Grafo | Ramas ]` (`[ G | R ]` under 38 cols; hidden while collapsed): each label is a hit → `Action::GitView`, active one bold pink.
 - Grafo: blank, `branch` + status badge (`✔ clean` mint / `✖ N conflict` coral · `● N mod` yellow · `+N staged` mint · `?N untracked` secondary), blank,
@@ -34,6 +42,9 @@
   Current `⎇ name … actual` mint; selected `▶ name … diff` pink; others `● name` cyan/secondary with `↑a` `↓b` `gone` or the short age (`3d`).
   Clicking a non-current branch → `Action::Branch(Some)` (again = close): the next card becomes its diff.
 - `git.commits` (`hash subject` of the graph) is what `head_moved` compares; a PR cycle follows a HEAD move.
+
+## ◆ commit 
+- Tab 2:GIT, only while a commit is selected in the graph. Title `◆ commit <hash>` (gold mark, yellow hash) + `[ ✕ ]` (close). `cargando…` until the answer for that exact hash lands, then the read error (coral) or `sin archivos`, one row per file (`M A D ? U` badge, cyan path, right `[diff] +a −d`) and the card's `+A −D`. A `[diff]` click previews that file inline with the same hunks-only diff as Working Tree.
 
 ## 📁 Working Tree
 - Tab 2:GIT, id `worktree`. `status --porcelain=v1 -z --no-renames --untracked-files=all` from the repo root, line counts from `diff HEAD --numstat -z`.
@@ -52,6 +63,14 @@
 - Tab 5:TREE. Title `⌁ PROYECTO · <project>` (gold, dim dot, cyan root name) + `[ ⊟ ]` (folds every folder) while any folder is open. Rows like the reference: dim `├── `/`└── `/`│   ` prefixes; folders `📁`/`📂 name (N items)` (cyan, yellow + `●` right when a changed file is inside); files `<icon> name` with the git badge at the right (`M` yellow, `A` mint, `?` pink, `U`/`D` coral); unchanged files tinted by extension (code mint, config gold, other text). Icons: 📄 default, 🔧 json/yaml/toml (no ⌁️), 📝 md/txt, 🎨 css, 🌐 html, 🖼 images, 💻 shell, 🔒 lock.
 - Clicks (navigation only): folder → open/close; changed file → GIT tab with its diff preview; unchanged file → select (bold pink). At most 300 rows, then `… N más`. States: `Escaneando…`, read error coral, `Sin archivos en el proyecto · ⌁`.
 - Data: `sources::tree(cwd, open)` lists names only (no file is read), from the git root, dirs first, case-insensitive; skips `.git node_modules dist .cache .next coverage .turbo build target`; symlinks listed as files, never followed; 2000-entry budget. `sources::trees` worker answers the newest open set; `apply` keeps only the scan whose `open` equals `Ui.tree_open`. Scanned only while the tab is shown: on entering, on folder toggle, on `r`/idle refresh and on each `Git` change.
+
+## ⌁ Salud del ruteo
+- Tab 3:PROF, only with a readable roster. Title `⌁ Salud del ruteo` (mint when clean, gold + ` · N aviso(s)` coral otherwise). Each issue is a row plus a dim `▸ <salida>` that names the exit: `▣ pin <capa>: <perfil>` (`no está en el store` → recreá el perfil o quitá el pin, never `publish`), `◉ sesión: <perfil>` (`no está en el store` → elegí otro perfil en esta sesión), `• rol <nombre>` salmon (`sin modelo` → abrir perfiles). Clean: one `✔ ruteo consistente` row + `sin problemas`. Unreadable store: `◌ store de perfiles ilegible` + `no se puede evaluar`, never "clean".
+- Read-only: nothing here executes an action or writes. The roles judged are the ones that actually resolve — the loaded session profile's map when there is one, the global assignments otherwise (`orchestrator` excluded).
+
+## ⌁ Perfiles
+- Tab 3:PROF, only when the store has more than one profile: with a single one there is nothing to choose. One row per profile: `●` mint the store's own `active`, `▣` cyan the repository pin that wins for subagent launches, `◉` gold the profile loaded in this session, `○` dim the rest; a picked row adds `▸ ` and a gold name; right the role count (`1 rol` / `N roles`) and the host model. At narrow widths the detail moves to its own indented row. Footer: `▣ subagentes: <perfil>` + `pineado`, and `◉ sesión: <perfil>` + `cargado` (or `◉ canal no disponible` + `extensión`).
+- A click on a sendable name (`is_valid_profile_name`) binds that profile to the current session through the session channel, session only (see Profiles & Clusters); any other name keeps the visual selection, so no stored string can become a command argument.
 
 ## ⌁ Profiles & Clusters
 - Session channel: a profile click requests the native owner's session-only action. `get` reads the native authoritative snapshot used by launch routing, not a fresh catalog lookup. The owner may persist session state; no global routing is written. An orchestrator route shows `modelo en vivo sin confirmar` when its live switch is unconfirmed. Missing native integration/store or a stale session rejects selection.
@@ -77,7 +96,7 @@
 ## ⌁ MCP
 - Tab 4:MEM. Title `⌁ MCP · N`; rows `● <name>` + `[local]` (has `command`) or `[remote]`. Without `mcp.json`: `sin mcp.json`. Names only, never values.
 
-## Spotify
+## ⌁ Spotify
 - Cover: kitty graphics protocol, album of the playing track first, otherwise the open playlist. The engine downloads and converts only on URL changes using 0600 temporary files in `~/.config/gs3/covers` (0700). Missing art, tools or conversion falls back to the original text layout without reserved space; leaving MEDIA removes the image. The six reserved rows follow the image: a card scrolled past its first row drops the cover and its space together, so no empty block is left where the picture would be.
 - Tab 6:MEDIA, upper section. Title `Spotify` with the mint power mark. Row `estado · <state>` (`falta el client_id`, `esperando el navegador`, `sesión guardada`, `sesión vencida · renovar`, or the failure text from the engine).
 - Unlinked card: dim `creá la app en developer.spotify.com`, `guardá el client_id en`, `~/.config/gs3/spotify.json`, `redirect exacto`, `http://127.0.0.1:8899/callback`, then the row `↗ conectar` + `abre el navegador` (hitbox columns 2-12, `Action::SpotifyAuthorize`). Linked card: one row per playlist the profile owns or collaborates on (`/me` gives the id, then `/me/playlists`; a followed playlist is hidden because `/playlists/{id}/items` documents a `403` for it), `●`/`○` + name (picked one pinkBright, whole row clickable, `Action::SelectPlaylist(id)`), `sin listas propias todavía` when the profile has none, then `↻ traer mis listas` (columns 2-19, `Action::SpotifyPlaylists`) and `↻ renovar sesión` (2-18, `Action::SpotifyRefresh`); the setup rows disappear.
@@ -88,18 +107,16 @@
 - Data: `Media.spotify` includes title, artist, position and duration in milliseconds, device id, running/playing and pending OAuth URL. After explicit play or resume, `/me/player` is polled about once per second while playing. Engine uses curl GET/PUT/POST with a bearer token, renewing once on 401; librespot uses `--name gs3 --backend rodio`, private 0700 `~/.config/gs3/librespot` cache (its `credentials.json` is tightened to 0600 when it appears, since librespot writes it with the ambient umask) and first-run `--enable-oauth`. PATH then Homebrew locations resolve it. `Start` first reads `/me/player/devices`: a device already registered as `gs3` is adopted (`dispositivo gs3 adoptado`) instead of starting a second one, so a HUD restarted over a surviving librespot cannot duplicate the device.
 - Engine (`sources/spotify.rs`): PKCE S256 (own SHA-256, base64url, `/dev/urandom`; no crypto crate), loopback listener bound before the browser opens, 180 s window, `state` checked on the callback, token exchange and refresh through `curl --data-urlencode`, `state` mismatch or an `error=` answer reported as the state text. Credentials: `~/.config/gs3/spotify.json`, 0600, atomic temp + rename with a random `create_new` temp name (a predictable path could leave a readable file in place), `client_id` + tokens only, never shown. The callback page is written only after the verdict, so a refusal or a mismatched `state` never tells the browser it succeeded. A refused playlist clears `tracks` and `selected` and keeps the failure in `state`. No network on start or on `--once`. Spotify cover art remains pending.
 
-## Pistas
+## ⌁ Pistas
 - Tab 6:MEDIA, inside the Spotify section. Title `Pistas` with the pink power mark; one row per track, `{:>2}. ` + title (dim number) and the artist on the right (muted). The row whose `item.id` is the one `/me/player` reports starts with `▶` and takes the pink title; the click keeps playing that index. The card is a window of ten rows over the whole playlist: the engine walks `/playlists/{id}/items` with `limit=100&offset=` up to 500 tracks (`/tracks` answers `403` for this app), the wheel over the card scrolls the list instead of the body, and the title carries the visible range (`4-13/57`). Past either end the card hands the wheel back to the body, so the sections below stay reachable. `position` is the row's index in the whole playlist, never in the page: a click plays the row it names. The card does not exist while `tracks` is empty, so an unopened playlist shows no empty frame; opening another playlist resets the window to its first row.
 
-## YouTube
+## ⌁ YouTube
 - Tab 6:MEDIA, lower section. Title `YouTube` with the coral power mark. Search mode (`ui.prompt`): `> <buffer>▏` with `Enter busca · Esc cancela` on the row below, so a long query keeps the inner width; modal, so `q` and the tab keys type into the buffer; `Enter` submits exactly one `MediaCmd::Play` and an empty query submits nothing.
 - Playing: title + `{index+1}/{len}`, transport `◀◀   ❚❚|▶   ▶▶` with hitboxes at columns 2-4, 7-8 and 11-13, the seek bar `━`/`●`/`┄` where every column maps to `Action::Seek(k/(inner-1))`, then `m:ss / m:ss` + state. Idle: `estado · <state>`. Bottom row `🔍 buscar` + `el vídeo se abre en mpv`; the whole card opens the search box.
 - The separate mpv window is borderless, without on-screen controls and always on top, placed over the card below search from the terminal window bounds CoreGraphics reports (JXA, no permission) plus the pane rect from herdr; the card reserves twelve rows, close to 16:9 at its width, and `--panscan=1.0` crops the remainder so no black bands appear. If either is unavailable, playback starts without geometry and the state explains why. It hides (`window-minimized`) while another application is frontmost and returns with the terminal: the engine polls the frontmost window owner through CoreGraphics about every 1.2 s, only while a player exists, and a failed probe leaves the window visible. There is no title bar to grab, but no clean API freezes another process's window.
 - Data: `Media.youtube` (`state/title/position/duration/playing/queue/index`, plus `playlists/playlist_search_done/selected/videos/from_playlist` for public playlists), each 500 ms poll off the render path. Engine (`sources/media.rs`): `mpv --idle=yes --no-terminal --keep-open=yes --input-ipc-server`, lazily started; the queue lives in the HUD because mpv does not expand a `list=RD` mix; at most 24 videos; `EofGuard` advances once per finished video and refills from the same mix at the end; tools resolved from `PATH`, then `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`.
-
-## Videos
-- Tab 6:MEDIA, below the YouTube card and only while `videos` is not empty. Title `Videos` with the pink power mark and the visible range (`1-10/25`), one row per entry, `{:>2}. ` + title; the row whose id equals the playing queue entry starts with `▶` and takes the pink title. A ten-row window like `Pistas`: the wheel over the card scrolls the list, and a click plays that absolute index. `↻` is not needed: opening another playlist resets the window to its first row.
-- Source: `yt-dlp --flat-playlist --playlist-end 200` over `https://www.youtube.com/playlist?list=<id>`, reached by searching public playlists by name (`sp=EgIQAw%253D%253D`), never by id and never with cookies.
+- Videos card: below this one and only while `videos` is not empty. Title `Videos` with the pink power mark and the visible range (`1-10/25`) — `Sugeridos` when the queue did not come from a public playlist — one row per entry, `{:>2}. ` + title; the row whose id equals the playing queue entry starts with `▶` and takes the pink title. A ten-row window like `Pistas`: the wheel over the card scrolls the list, and a click plays that absolute index. `↻` is not needed: opening another playlist resets the window to its first row.
+  - Source: `yt-dlp --flat-playlist --playlist-end 200` over `https://www.youtube.com/playlist?list=<id>`, reached by searching public playlists by name (`sp=EgIQAw%253D%253D`), never by id and never with cookies.
 
 ## ⌁ Nombre
 - Tab 7:CONFIG. `Nombre` → the custom name (pinkBright) or ` - - `; row `✎ editar` (click) + `vacío = " - - "`. Editing: `> <buffer>▏` + `n/24`, `Enter guarda · Esc cancela`; keys type into the buffer (`q`, `1`–`7` included).
