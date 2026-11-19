@@ -238,9 +238,25 @@ fn parse_pid(line: &str) -> Option<i64> {
     line.trim().parse::<i64>().ok().filter(|p| *p > 0)
 }
 
-/// The app that owns this rail's window: the terminal at the top of the process chain.
-fn terminal_pid() -> Option<i64> {
-    let owners = serde_json::to_string(&ancestors()).ok()?;
+/// The pids that may own the terminal window: the process chain, plus the app in front when that
+/// chain owns no window (a detached herdr daemon ends it on itself). The player's own pid is never
+/// added: mpv raising its video is not the app that owns this pane. Pure, so the rule is pinned.
+fn owners_with_front(chain: Vec<i64>, front: Option<i64>, player: Option<u32>) -> Vec<i64> {
+    let mut chain = chain;
+    let player = player.map(i64::from);
+    if let Some(app) = front.filter(|f| Some(*f) != player) {
+        if !chain.contains(&app) { chain.push(app) }
+    }
+    chain
+}
+
+/// The app that owns this rail's window: the terminal at the top of the process chain, or — when a
+/// detached multiplexer daemon ends that chain on itself and owns no window — the application in
+/// front, which at a play click is this rail's terminal. `window_rect` documents and solves the
+/// same problem for geometry; without the fallback here `ours` stays None and app-switch hiding
+/// never triggers (the tab rule still works, which is how the bug was reported).
+fn terminal_pid(player: Option<u32>) -> Option<i64> {
+    let owners = serde_json::to_string(&owners_with_front(ancestors(), frontmost_pid(), player)).ok()?;
     let script = format!(r#"ObjC.import("CoreGraphics");
 const owners = {owners};
 const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)));
@@ -731,7 +747,15 @@ pub fn media(tx: Sender<Event>, socket: PathBuf) -> Sender<MediaCmd> {
         let _ = tx.send(Event::Media(youtube.clone()));
         loop {
             match cmd_rx.recv_timeout(TICK) {
-                Ok(cmd) => { if let MediaCmd::CardRect(rect) = cmd { card = rect; trace!("card {card:?}"); } else { handle(&mut player, &mut youtube, cmd, &socket, card) } },
+                Ok(cmd) => { if let MediaCmd::CardRect(rect) = cmd { card = rect; trace!("card {card:?}"); } else {
+                    // A command arrived from the rail's own window, so the app holding the focus now is
+                    // the one drawing this pane. Anchor the terminal identity here and re-anchor on every
+                    // command, never in the tick: a newborn player or a passing app can own the frontmost
+                    // for one instant there and freeze a wrong id (measured: the app in front when the
+                    // first tick ran was a browser, and the video then hid on returning to the terminal).
+                    if let Some(id) = terminal_pid(player.as_ref().map(|p| p.child.id())) { ours = Some(id); }
+                    handle(&mut player, &mut youtube, cmd, &socket, card)
+                } },
                 Err(RecvTimeoutError::Timeout) => if last_poll.elapsed() >= POLL { last_poll = Instant::now(); poll(&mut player, &mut youtube) },
                 // The rail is gone: dropping the player stops mpv with it.
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -741,7 +765,6 @@ pub fn media(tx: Sender<Event>, socket: PathBuf) -> Sender<MediaCmd> {
             // osascript call, which is cheap compared with an always-visible window over other apps.
             if let Some(p) = player.as_mut() {
                 if watch.is_none() { watch = spawn_focus_watch() }
-                if ours.is_none() { ours = terminal_pid() }
                 let front = match &watch { Some((_, shared)) => match shared.load(Ordering::Relaxed) { -1 => frontmost_pid(), pid => Some(pid) }, None => frontmost_pid() };
                 if last_tab.elapsed() >= Duration::from_millis(150) {
                     last_tab = Instant::now();
@@ -878,6 +901,20 @@ mod tests {
         assert!(placement(Some((0,0,100,100)), None, Some(r)).is_err());
         assert!(placement(Some((0,0,100,100)), Some((r,r)), None).is_err());
         assert!(placement(Some((0,0,100,100)), Some((r,r)), Some(r)).is_ok());
+    }
+
+    #[test]
+    fn the_terminal_identity_falls_back_to_the_app_in_front() {
+        // A detached herdr daemon ends the process chain on itself (hud, herdr, launchd) and owns
+        // no window, so the window search has no owner to find: without the app in front, `ours`
+        // stays None and `visible_now` never hides on an app switch (the tab rule still works, which
+        // is exactly the reported bug). The player's own pid must never become the terminal: the
+        // video raised by mpv is not the app that owns this pane.
+        let chain = owners_with_front(vec![43586, 1], Some(903), Some(4242));
+        assert!(chain.contains(&903), "the frontmost app is the terminal when the chain owns no window");
+        assert!(!chain.contains(&4242), "the player never impersonates the terminal");
+        assert_eq!(owners_with_front(vec![903, 1], Some(903), None), vec![903, 1], "no duplicates");
+        assert_eq!(owners_with_front(vec![5, 1], None, None), vec![5, 1], "an unreadable frontmost keeps the chain");
     }
 
     #[test]
