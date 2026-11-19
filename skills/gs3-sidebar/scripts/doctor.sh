@@ -20,46 +20,113 @@ bash -n "$REPO/gs3/bin/gs3" && pass "launcher syntax" || fail "launcher syntax (
 
 # Production code only (tests may write temp files).
 prod="$(for f in $(find "$HUD/src" -name '*.rs' | sort); do awk '/#\[cfg\(test\)\]/{exit}{print FILENAME":"FNR": "$0}' "$f"; done)"
+# Baseline exceptions: one human decision per finding (L24). Each pins an exact current file:line
+# pattern and its exact count, so the exception covers that line and nothing else: an operation that
+# moves no longer matches, and a pin whose count changed reports itself as a failure instead of
+# quietly covering whatever took its place. `filter_pins` drops only those exact lines.
+PINS=""; pinfail=""; secfail=""; pollfail=""; PINTO=pinfail
+pin(){ # <what> <file:line pattern> <expected count>
+  local what="$1" pat="$2" want="$3" got lines msg
+  lines="$(grep -E -- "$pat" <<<"$prod")"; got="$(grep -c . <<<"$lines")"
+  PINS+="$lines"$'\n'
+  [ "$got" -eq "$want" ] && return 0
+  msg="$what: expected exactly $want approved line(s), found $got"
+  if [ -n "${!PINTO}" ]; then printf -v "$PINTO" '%s\n%s' "${!PINTO}" "$msg"; else printf -v "$PINTO" '%s' "$msg"; fi
+}
+filter_pins(){ # stdin minus the exact lines pinned above
+  local line
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    grep -qxF -- "$line" <<<"$PINS" || printf '%s\n' "$line"
+  done
+}
+# Read-only guard, approved baseline: the HUD's own runtime files.
+pin 'sources.rs own-socket cleanup' '/src/sources\.rs:(319: +let _ = fs::remove_file\(&hud_socket\);|760: +let _=fs::remove_file\(&socket\);)$' 2
+pin 'sources.rs preview cache rewrite of the shown text' '/src/sources\.rs:3(45|58): +if open\.as_ref\(\)\.is_some_and.*let _ = fs::write\(&path, text\); continue \}$' 2
+pin 'sources.rs preview cache write' '/src/sources\.rs:3(48|61): +if fs::write\(&path, text\)\.is_err\(\) \{ continue \}$' 2
+pin 'media.rs media log' '/src/sources/media\.rs:28: +if let Ok\(mut file\) = std::fs::OpenOptions::new\(\)\.create\(true\)\.append\(true\)\.open\(path\) \{$' 1
+pin 'media.rs own-socket cleanup' '/src/sources/media\.rs:461: +let _ = std::fs::remove_file\(&sock\);$' 1
+pin 'spotify.rs credentials file 0600 create' '/src/sources/spotify\.rs:90: +let mut file = std::os::unix::fs::OpenOptionsExt::mode\(fs::OpenOptions::new\(\)\.write\(true\)\.create_new\(true\), 0o600\)$' 1
+pin 'spotify.rs credentials file rename and cleanup' '/src/sources/spotify\.rs:9(7|8): +(written\.and_then\(.*fs::rename\(&tmp, path\)|let _ = fs::remove_file\(&tmp\);)' 2
+pin 'spotify.rs unix open-options import (no operation)' '/src/sources/spotify\.rs:687: +use std::os::unix::.fs::.DirBuilderExt, OpenOptionsExt' 1
+pin 'spotify.rs fifo/input guard files 0600' '/src/sources/spotify\.rs:70(4|6): +fs::OpenOptions::new\(\)\.write\(true\)\.create_new\(true\)\.mode\(0o600\)\.open\(&(input|output)\)\.ok\(\)\?;$' 2
+pin 'spotify.rs fifo/input guard cleanup' '/src/sources/spotify\.rs:7(19|20): +let _ = fs::remove_file\(&(input|output)\);$' 2
+pin 'ui.rs debug log' '/src/ui\.rs:375: +if let Ok\(mut log\) = std::fs::OpenOptions::new\(\)\.create\(true\)\.append\(true\)\.open\(path\) \{$' 1
+# Spawns, approved baseline: git and the panel window in sources.rs, the JXA geometry probe and mpv in
+# media.rs, curl and librespot in spotify.rs. Any other spawn — a new one in sources.rs included —
+# stays in the guard below.
+pin 'sources.rs run() spawn' '/src/sources\.rs:20: +let mut child=Command::new\(program\)' 1
+pin 'sources.rs git snapshot spawn' '/src/sources\.rs:105: +let mut child=Command::new\("git"\)' 1
+pin 'sources.rs panel window spawn (text)' '/src/sources\.rs:351: +let spawned = std::process::Command::new\(bin\)\.args\(args\)\.arg\(&path\)\.spawn\(\);$' 1
+pin 'sources.rs panel window spawn (markdown)' '/src/sources\.rs:366: +let spawned = std::process::Command::new\(bin\)\.args\(args\)\.arg\(&path\)\.spawn\(\);$' 1
+pin 'sources.rs panel window spawn (image)' '/src/sources\.rs:376: +\.arg\("--image"\)\.arg\(&file\)\.spawn\(\);$' 1
+pin 'media.rs JXA window geometry spawn' '/src/sources/media\.rs:216: +let mut child = Command::new\("osascript"\)' 1
+pin 'media.rs mpv socket spawn' '/src/sources/media\.rs:468: +\.spawn\(\)\.ok\(\)\?;$' 1
+pin 'spotify.rs curl spawn' '/src/sources/spotify\.rs:232: +\.spawn\(\)$' 1
+pin 'spotify.rs librespot spawn' '/src/sources/spotify\.rs:770: +let mut child = Command::new\(tool\)\.args\(librespot_args' 1
+# Secret guard, approved baseline (human decision L24, 2026-11-19): the Spotify bearer token travels in
+# curl's argv. A token in argv is accepted as a local risk — argv is readable by the same user's other
+# processes — and this decision does not move it into a config file or an environment variable. Exactly
+# these two lines; any other secret-bearing name still fails.
+PINTO=secfail
+pin 'spotify.rs bearer token in curl argv' '/src/sources/spotify\.rs:3(34|51): +.*Authorization: Bearer \{token\}' 2
+# Sleep guard, approved baseline: bounded waits, not polling.
+PINTO=pollfail
+pin 'sources.rs bounded child wait 20 ms' '/src/sources\.rs:112: +thread::sleep\(Duration::from_millis\(20\)\);$' 1
+pin 'media.rs socket connect retry 100 ms' '/src/sources/media\.rs:472: +thread::sleep\(Duration::from_millis\(100\)\);$' 1
+pin 'spotify.rs would-block retry 100 ms' '/src/sources/spotify\.rs:280: +Err\(e\) if e\.kind\(\) == std::io::ErrorKind::WouldBlock.*thread::sleep\(Duration::from_millis\(100\)\),$' 1
+pin 'spotify.rs device discovery bounded poll' '/src/sources/spotify\.rs:811: +match discover_with\(.*thread::sleep\(POLL\)\) \{$' 1
 # Single exception: config.rs save() writes the HUD's own --config file (temp + rename, cleanup on failure).
 bad="$(grep -E 'fs::write|File::create|OpenOptions|create_dir|remove_file|remove_dir|fs::rename|SQLITE_OPEN_READ_WRITE|Connection::open\(|"send-text"|"send-keys"|"pane\.(send[a-z_]*|focus|close|run|split)"|"workspace\.(close|create)"' <<<"$prod" \
   | grep -vE '^[^:]*/src/config\.rs:[0-9]+: +(fs::write\(&tmp, body\)\.and_then\(\|_\| fs::rename\(&tmp, path\)\)|.*let _ = fs::remove_file\(&tmp\))' \
   | grep -vE '^[^:]*/src/sources\.rs:[0-9]+: +\("pane\.(focus",json!\(\{"pane_id":id\}\)\)|send_keys",json!\(\{"pane_id":id,"keys":\["f9"\]\}\)\)),?$' \
-  | grep -vE '^[^:]*/src/sources/voice\.rs:[0-9]+: .*// voice-token-(save|rename)$')"
+  | grep -vE '^[^:]*/src/sources\.rs:[0-9]+: +\("pane\.send_text",json!\(\{"pane_id":id,"text":"/gentle:profiles"\}\)\),?$' \
+  | grep -vE '^[^:]*/src/sources\.rs:[0-9]+: +\("pane\.send_keys",json!\(\{"pane_id":id,"keys":\["Enter"\]\}\)\),?$' \
+  | grep -vE '^[^:]*/src/sources/voice\.rs:[0-9]+: .*// voice-token-(save|rename)$' \
+  | filter_pins)"
+[ -z "$pinfail" ] || bad+=$'\n'"$pinfail"
 # Voice exception (approved): voice.rs save_token() writes only the private 0600 Discord token (one create_new + one rename).
 for tag in voice-token-save voice-token-rename voice-gear-spawn; do
   count="$(grep -E "/src/sources/voice\.rs:[0-9]+: .*// $tag\$" <<<"$prod" | wc -l)"
   [ "$count" -eq 1 ] || bad+=$'\n'"voice.rs: expected exactly one $tag line, found $count"
 done
-# Process launches: only run() (sources.rs, bounded + timeout) and the gear launcher in voice.rs.
-spawns="$(grep -E '\.spawn\(\)' <<<"$prod" | grep -vE '/src/sources/voice\.rs:[0-9]+: .*// voice-gear-spawn$' | grep -vE '/src/sources/screenshot\.rs:[0-9]+: .*// screenshot-spawn$' | grep -vE '^[^:]*/src/sources\.rs:')"
+# Process launches: only the pinned baseline spawns, the gear launcher in voice.rs and Flameshot in screenshot.rs.
+spawns="$(grep -E '\.spawn\(\)' <<<"$prod" | filter_pins | grep -vE '/src/sources/voice\.rs:[0-9]+: .*// voice-gear-spawn$' | grep -vE '/src/sources/screenshot\.rs:[0-9]+: .*// screenshot-spawn$')"
 # Screenshot exception (user-approved): exactly one Flameshot launcher in screenshot.rs.
 count="$(grep -E '/src/sources/screenshot\.rs:[0-9]+: .*// screenshot-spawn$' <<<"$prod" | wc -l)"
 [ "$count" -eq 1 ] || bad+=$'\n'"screenshot.rs: expected exactly one screenshot-spawn line, found $count"
 [ -z "$spawns" ] || bad+=$'\n'"unexpected process spawn: $spawns"
-# The exception is exactly one fixed request of each kind, only in sources.rs.
+# The exception is exactly two fixed requests of each kind, only in sources.rs: the model picker's
+# focus + F9 and the fixed `/gentle:profiles` command of L24. A third one still fails.
+want=2
 for method in focus send_keys; do
-  count="$(grep -oF "\"pane.$method\"" <<<"$prod" | wc -l)"
-  [ "$count" -eq 1 ] || bad+=$'\n'"pane.$method: expected exactly one fixed request, found $count"
+  count="$(grep -oF "\"pane.$method\"" <<<"$prod" | wc -l | tr -d ' ')"
+  [ "$count" -eq "$want" ] || bad+=$'\n'"pane.$method: expected exactly $want fixed request, found $count"
 done
 writers="$(grep -cE 'fs::write|fs::rename' <<<"$(grep '/src/config.rs:' <<<"$prod")")"
 [ "$writers" = 1 ] || { bad+=$'\n'"config.rs: expected exactly one write+rename line, found $writers"; }
 [ -z "$bad" ] && pass "read-only guard" || { fail "read-only guard: write/control API in production code"; printf '%s\n' "$bad"; }
-sec="$(grep -E 'auth\.json|mcp-auth|apiKey|Authorization|mis-apis' <<<"$prod")"
+sec="$(grep -E 'auth\.json|mcp-auth|apiKey|Authorization|mis-apis' <<<"$prod" | filter_pins)"
 [ -z "$sec" ] && pass "secret guard" || { fail "secret guard: secret-bearing names in production code"; printf '%s\n' "$sec"; }
-# Allowed: herdr reconnect backoff, and run()'s wait while a subprocess is alive (try_wait + deadline).
-poll="$(grep -E 'thread::sleep' <<<"$prod" | grep -vE 'backoff|try_wait')"
+[ -z "$secfail" ] || { fail "secret guard exception drifted"; printf '%s\n' "$secfail"; }
+# Allowed: herdr reconnect backoff, run()'s wait while a subprocess is alive (try_wait + deadline) and
+# the four pinned bounded waits.
+poll="$(grep -E 'thread::sleep' <<<"$prod" | filter_pins | grep -vE 'backoff|try_wait')"
 [ -z "$poll" ] && pass "no polling sleeps" || { fail "sleep outside reconnect backoff (polling?)"; echo "$poll"; }
+[ -z "$pollfail" ] || { fail "sleep guard exception drifted"; printf '%s\n' "$pollfail"; }
 
-# Catalog: card titles (first `seg("…")`, or `mark("Name")` = "⌁ Name", of Card::new / `let mut title`) in ui.rs
-# == '## ' headings in cards.md, same order.
-code_titles="$(awk '/#\[cfg\(test\)\]/{exit}{print}' "$UI" | perl -ne 'while (/(?:Card::new\("[^"]+", \[?|let mut title = )(?:vec!\[seg\("([^"]+)"|mark\("([^"]+)")/g) { print defined $1 ? "$1\n" : "⌁ $2\n" }' | uniq)"
+# Catalog: card titles (first `seg("…")`, `mark("Name")` or `mark(if … { "Name" }`) = "⌁ Name", of
+# Card::new / `let mut title`) in ui.rs == '## ' headings in cards.md, same order. The optional space
+# after the id and the `mark(if …)` form are what make `Card::new("changes",mark(…` and the
+# state-dependent videos title visible.
+code_titles="$(awk '/#\[cfg\(test\)\]/{exit}{print}' "$UI" | perl -ne 'while (/(?:Card::new\("[^"]+", ?\[?|let mut title = )(?:vec!\[seg\("([^"]+)"|mark\("([^"]+)"|mark\(if [^{}]*\{\s*"([^"]+)")/g) { print defined $1 ? "$1\n" : defined $2 ? "⌁ $2\n" : "⌁ $3\n" }' | uniq)"
 doc_titles="$(awk '/^## / {sub(/^## /, ""); print}' "$CARDS")"
 if [ "$code_titles" = "$doc_titles" ]; then pass "card catalog in sync ($(wc -l <<<"$code_titles") cards)"; else
   fail "card catalog out of sync: update references/cards.md"; diff <(echo "$doc_titles") <(echo "$code_titles") | sed 's/^/      /'; fi
 # Render classification: the return type decides whether a card may be absent. `-> Card` always
 # renders, so a missing one is a defect; `-> Option<Card>` is state-dependent and the empty-state
 # snapshot may legitimately leave it out. Titles use the catalog rule above, one per fn.
-card_kinds="$(awk '/#\[cfg\(test\)\]/{exit}{print}' "$UI" | perl -0777 -ne 'for my $c (split /(?=^fn )/m) { next unless $c =~ /^fn\s+\w+/; my $k = $c =~ /->\s*Option<Card>/ ? "optional" : $c =~ /->\s*Card\b/ ? "always" : next; next unless $c =~ /(?:Card::new\("[^"]+", \[?|let mut title = )(?:vec!\[seg\("([^"]+)"|mark\("([^"]+)")/; print "$k\t", (defined $1 ? $1 : "⌁ $2"), "\n"; }')"
+card_kinds="$(awk '/#\[cfg\(test\)\]/{exit}{print}' "$UI" | perl -0777 -ne 'for my $c (split /(?=^fn )/m) { next unless $c =~ /^fn\s+\w+/; my $k = $c =~ /->\s*Option<Card>/ ? "optional" : $c =~ /->\s*Card\b/ ? "always" : next; next unless $c =~ /(?:Card::new\("[^"]+", ?\[?|let mut title = )(?:vec!\[seg\("([^"]+)"|mark\("([^"]+)"|mark\(if [^{}]*\{\s*"([^"]+)")/; print "$k\t", (defined $1 ? $1 : defined $2 ? "⌁ $2" : "⌁ $3"), "\n"; }')"
 always_titles="$(awk -F'\t' '$1=="always"{print $2}' <<<"$card_kinds" | uniq)"
 optional_titles="$(awk -F'\t' '$1=="optional"{print $2}' <<<"$card_kinds" | uniq)"
 

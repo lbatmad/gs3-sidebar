@@ -5,12 +5,71 @@ trap 'rm -rf "$root"' EXIT
 repo="$root/repo"; skill="$root/skill"; tools="$root/tools"; target="$root/target"
 mkdir -p "$repo/gs3/hud/src/sources" "$repo/gs3/bin" "$skill/scripts" "$skill/references" "$tools" "$target/release"
 cp skills/gs3-sidebar/scripts/doctor.sh "$skill/scripts/doctor.sh"
+# Baseline sources: every approved exception line is written at its exact real line number, so the
+# pinned patterns and their exact counts are exercised the way they are in the tree. Everything in
+# between is padding that matches no guard.
+fill(){ # <path> <lineno=text>...
+  local path="$1"; shift
+  local n=1 pair num text
+  : > "$path"
+  for pair in "$@"; do
+    num="${pair%%=*}"; text="${pair#*=}"
+    while [ "$n" -lt "$num" ]; do printf '// pad\n' >> "$path"; n=$((n+1)); done
+    printf '%s\n' "$text" >> "$path"
+    n=$((n+1))
+  done
+}
 printf '#!/bin/bash\n' > "$repo/gs3/bin/gs3"
 printf '' > "$repo/gs3/hud/src/core.rs"
-printf 'fn demo_card(s:&State,w:usize)->Card{\n    let mut c=Card::new("x", vec![seg("Title", tone)]);\n}\nfn state_card(s:&State,w:usize)->Option<Card>{\n    let mut c = Card::new("c", mark("Cond", tone));\n}\n' > "$repo/gs3/hud/src/ui.rs"
+fill "$repo/gs3/hud/src/ui.rs" \
+  '1=fn demo_card(s:&State,w:usize)->Card{' \
+  '2=    let mut c=Card::new("x", vec![seg("Title", tone)]);' \
+  '3=}' \
+  '4=fn state_card(s:&State,w:usize)->Option<Card>{' \
+  '5=    let mut c = Card::new("c", mark("Cond", tone));' \
+  '6=}' \
+  '375=        if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(path) {'
 printf '## Title\n## ⌁ Cond\n' > "$skill/references/cards.md"
 printf 'fs::write(&tmp, body).and_then(|_| fs::rename(&tmp, path))\n' > "$repo/gs3/hud/src/config.rs"
-printf '("pane.focus",json!({"pane_id":id})),\n("pane.send_keys",json!({"pane_id":id,"keys":["f9"]})),\n' > "$repo/gs3/hud/src/sources.rs"
+fill "$repo/gs3/hud/src/sources.rs" \
+  '20=    let mut child=Command::new(program).args(args).current_dir(cwd).env("GIT_OPTIONAL_LOCKS","0").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;' \
+  '105=    let mut child=Command::new("git").args(args).current_dir(cwd).env("GIT_LITERAL_PATHSPECS","1").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e|e.to_string())?;' \
+  '112=        thread::sleep(Duration::from_millis(20));' \
+  '319=    let _ = fs::remove_file(&hud_socket);' \
+  '345=                    if open.as_ref().is_some_and(|(up, _)| *up == hash) { let _ = fs::write(&path, text); continue }' \
+  '348=                    if fs::write(&path, text).is_err() { continue }' \
+  '351=                    let spawned = std::process::Command::new(bin).args(args).arg(&path).spawn();' \
+  '358=                    if open.as_ref().is_some_and(|(up, _)| *up == key) { let _ = fs::write(&path, text); continue }' \
+  '361=                    if fs::write(&path, text).is_err() { continue }' \
+  '366=                    let spawned = std::process::Command::new(bin).args(args).arg(&path).spawn();' \
+  '376=                        .arg("--image").arg(&file).spawn();' \
+  '612=        ("pane.focus",json!({"pane_id":id})),' \
+  '613=        ("pane.send_keys",json!({"pane_id":id,"keys":["f9"]})),' \
+  '620=        ("pane.focus",json!({"pane_id":id})),' \
+  '621=        ("pane.send_text",json!({"pane_id":id,"text":"/gentle:profiles"})),' \
+  '622=        ("pane.send_keys",json!({"pane_id":id,"keys":["Enter"]})),' \
+  '760=        let _=fs::remove_file(&socket);'
+fill "$repo/gs3/hud/src/sources/media.rs" \
+  '28=    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {' \
+  '216=    let mut child = Command::new("osascript").args(["-l", "JavaScript", "-e", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;' \
+  '461=        let _ = std::fs::remove_file(&sock);' \
+  '468=            .spawn().ok()?;' \
+  '472=            thread::sleep(Duration::from_millis(100));'
+fill "$repo/gs3/hud/src/sources/spotify.rs" \
+  '90=    let mut file = std::os::unix::fs::OpenOptionsExt::mode(fs::OpenOptions::new().write(true).create_new(true), 0o600)' \
+  '97=    written.and_then(|_| fs::rename(&tmp, path).map_err(|e| e.to_string())).map_err(|e| {' \
+  '98=        let _ = fs::remove_file(&tmp);' \
+  '232=        .spawn()' \
+  '280=            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::Interrupted => thread::sleep(Duration::from_millis(100)),' \
+  '334=        .args(["--silent", "--show-error", "--max-time", "20", "--url", url, "--header", &format!("Authorization: Bearer {token}")])' \
+  '351=    cmd.args(["--silent", "--show-error", "--max-time", "20", "--request", method, "--url", url, "--header", &format!("Authorization: Bearer {token}"), "--write-out", "\n%{http_code}"]);' \
+  '687=    use std::os::unix::{fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt}, process::CommandExt};' \
+  '704=    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&input).ok()?;' \
+  '706=        fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&output).ok()?;' \
+  '719=    let _ = fs::remove_file(&input);' \
+  '720=    let _ = fs::remove_file(&output);' \
+  '770=    let mut child = Command::new(tool).args(librespot_args(&cache, cached)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("librespot: {e}"))?;' \
+  '811=                match discover_with(|| api(&format!("{API}/me/player/devices"), file), || thread::sleep(POLL)) {'
 printf 'x // voice-token-save\nx // voice-token-rename\nx // voice-gear-spawn\n' > "$repo/gs3/hud/src/sources/voice.rs"
 printf 'x // screenshot-spawn\n' > "$repo/gs3/hud/src/sources/screenshot.rs"
 for n in $(seq 1 15); do printf 'fs::write("unsafe%s", x); // apiKey secret%s\n' "$n" "$n"; done > "$repo/gs3/hud/src/unsafe.rs"
@@ -66,13 +125,37 @@ set -e
 [ ! -s "$root/err" ] || fail 'fresh write stderr'
 grep -qF 'fs::write("fresh", x)' "$root/out" || fail 'fresh write not diagnosed'
 cmp -s "$root/before" "$repo/gs3/hud/src/unsafe.rs" || fail 'fresh unsafe fixture changed'
-# A clean fixture must pass too: padded BSD wc counts still mean exactly one.
+# An exception is a line, never a category: any allowed-category line the approved patterns do not pin
+# must still fail. Each case appends one line to a baseline source and restores it afterwards.
+quick(){ set +e; PATH="$tools:$PATH" GS3_REPO="$repo" CARGO_TARGET_DIR="$target" bash "$skill/scripts/doctor.sh" --quick > "$root/out" 2> "$root/err"; rc=$?; set -e; }
+narrow(){ # <what> <file> <added line> <expected diagnostic>
+  cp "$2" "$root/case.bak"
+  printf '%s\n' "$3" >> "$2"
+  quick
+  grep -qF "$4" "$root/out" || { cp "$root/case.bak" "$2"; fail "$1: missing '$4'"; }
+  [ "$rc" = 1 ] || { cp "$root/case.bak" "$2"; fail "$1: doctor exit $rc"; }
+  [ ! -s "$root/err" ] || { cp "$root/case.bak" "$2"; fail "$1: stderr"; }
+  cp "$root/case.bak" "$2"
+}
+# A clean fixture must pass: every approved baseline line is pinned, padded BSD wc counts still mean
+# exactly one.
 rm "$repo/gs3/hud/src/unsafe.rs"
-set +e
-PATH="$tools:$PATH" GS3_REPO="$repo" CARGO_TARGET_DIR="$target" bash "$skill/scripts/doctor.sh" --quick > "$root/out" 2> "$root/err"
-rc=$?
-set -e
+quick
 [ "$rc" = 0 ] || fail "clean fixture exit $rc"
 [ ! -s "$root/err" ] || fail 'clean fixture stderr'
 grep -qF 'doctor: OK' "$root/out" || fail 'clean fixture not approved'
+narrow 'unpinned write' "$repo/gs3/hud/src/sources.rs" 'fs::write("fresh", x);' 'FAIL  read-only guard'
+narrow 'unpinned spawn' "$repo/gs3/hud/src/sources.rs" 'let _ = Command::new("sh").spawn();' 'unexpected process spawn:'
+narrow 'unpinned bearer token' "$repo/gs3/hud/src/sources/spotify.rs" 'let _ = "Authorization: Bearer {token}";' 'FAIL  secret guard'
+narrow 'unpinned sleep' "$repo/gs3/hud/src/sources/spotify.rs" 'thread::sleep(Duration::from_millis(20));' 'FAIL  sleep outside reconnect backoff'
+narrow 'third pane.focus request' "$repo/gs3/hud/src/sources.rs" '        ("pane.focus",json!({"pane_id":id})),' 'pane.focus: expected exactly 2 fixed request, found 3'
+# A pinned line that moves stops matching: its count deviates and the doctor names the missing pin
+# instead of silently covering whatever took its place.
+cp "$repo/gs3/hud/src/sources/spotify.rs" "$root/case.bak"
+awk 'BEGIN{print "// moved"}1' "$root/case.bak" > "$repo/gs3/hud/src/sources/spotify.rs"
+quick
+grep -qF 'spotify.rs bearer token in curl argv: expected exactly 2 approved line(s), found 0' "$root/out" || { cp "$root/case.bak" "$repo/gs3/hud/src/sources/spotify.rs"; fail 'moved pinned line not reported'; }
+[ "$rc" = 1 ] || { cp "$root/case.bak" "$repo/gs3/hud/src/sources/spotify.rs"; fail "moved pinned line exit $rc"; }
+[ ! -s "$root/err" ] || { cp "$root/case.bak" "$repo/gs3/hud/src/sources/spotify.rs"; fail 'moved pinned line stderr'; }
+cp "$root/case.bak" "$repo/gs3/hud/src/sources/spotify.rs"
 printf 'PASS doctor portability and guard diagnostics\n'
