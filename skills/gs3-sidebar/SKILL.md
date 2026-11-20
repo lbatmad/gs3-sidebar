@@ -40,6 +40,8 @@ Repo: `<REPO>` (resolve via `readlink -f` of this skill if moved). Crate: `gs3/h
 2. Write the RED test (`core.rs` tests; helper `find(&lines,"text")`). Run it and watch it fail.
 3. Implement (recipes). If you add a source, also fill it in the `--once` branch of `main.rs`.
 4. Run `$S/scripts/doctor.sh` (tests, build, render, catalog sync, read-only, width). It must pass.
+   `--pins` runs only the pinned-exception/guard checks against the sources (no cargo): use it to
+   prove the approved pins still hold after unrelated edits; drift still fails loudly.
 5. For visible or live behavior: `$S/scripts/live-test.sh ["prompt"]` (real gs2 in a throwaway herdr workspace).
 6. **Learn** (mandatory, same commit as the code):
    - update `references/cards.md` for any card change (doctor fails otherwise);

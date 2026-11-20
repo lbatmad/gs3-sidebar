@@ -1,21 +1,29 @@
 #!/usr/bin/env bash
 # gs3-sidebar doctor: one command that proves a sidecar change is safe.
-# Usage: doctor.sh [--quick]   (--quick skips cargo test/build)
+# Usage: doctor.sh [--quick|--pins]   (--quick skips cargo test/build; --pins runs only the
+#        pinned-exception/guard checks, proving the pins against the sources without cargo)
 # Env:   GS3_REPO (default: repo that owns this skill)
 set -uo pipefail
 S="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 REPO="${GS3_REPO:-$(cd "$S/../.." && pwd)}"
 HUD="$REPO/gs3/hud"; CORE="$HUD/src/core.rs"; UI="$HUD/src/ui.rs"; CARDS="$S/references/cards.md"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO/target}"; BIN="$CARGO_TARGET_DIR/release/gs3-hud"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO/target}"
+# A relative CARGO_TARGET_DIR is resolved against Cargo's working directory (the HUD crate), not
+# the doctor's invocation directory, so the build output and BIN below can never disagree.
+case "$CARGO_TARGET_DIR" in /*) ;; *) export CARGO_TARGET_DIR="$HUD/$CARGO_TARGET_DIR";; esac
+BIN="$CARGO_TARGET_DIR/release/gs3-hud"
 fails=0; pass(){ printf 'PASS  %s\n' "$*"; }; fail(){ printf 'FAIL  %s\n' "$*"; fails=$((fails+1)); }; warn(){ printf 'WARN  %s\n' "$*"; }
 [ -f "$CORE" ] || { echo "FAIL  crate not found at $HUD (set GS3_REPO)"; exit 1; }
 
-if [ "${1:-}" != --quick ]; then
+case "${1:-}" in
+  --quick|--pins) ;;
+  *)
   out="$(cd "$HUD" && env -u GS3_PROFILE_SOCKET_DIR cargo test --release 2>&1)"; sum="$(grep -E '^test result' <<<"$out" | tail -1)"
   if grep -q 'test result: ok' <<<"$sum"; then pass "cargo test: ${sum#test result: }"; else fail "cargo test"; grep -E 'panicked|^error|FAILED|-->' <<<"$out" | head -20; fi
   warns="$(grep -c '^warning' <<<"$out")"; [ "$warns" = 0 ] || warn "$warns compiler warnings"
   if (cd "$HUD" && cargo build --release >/dev/null 2>&1); then pass "cargo build --release"; else fail "cargo build --release"; fi
-fi
+  ;;
+esac
 bash -n "$REPO/gs3/bin/gs3" && pass "launcher syntax" || fail "launcher syntax (bash -n gs3/bin/gs3)"
 
 # Production code only (tests may write temp files).
@@ -114,6 +122,12 @@ sec="$(grep -E 'auth\.json|mcp-auth|apiKey|Authorization|mis-apis' <<<"$prod" | 
 poll="$(grep -E 'thread::sleep' <<<"$prod" | filter_pins | grep -vE 'backoff|try_wait')"
 [ -z "$poll" ] && pass "no polling sleeps" || { fail "sleep outside reconnect backoff (polling?)"; echo "$poll"; }
 [ -z "$pollfail" ] || { fail "sleep guard exception drifted"; printf '%s\n' "$pollfail"; }
+# --pins: stop after the guards. This is the mode the portability suite runs against the REAL
+# sources, so the approved pins are proven against the actual tree and any drift fails loudly
+# there, not only inside the fabricated fixture.
+if [ "${1:-}" = --pins ]; then
+  [ $fails = 0 ] && { echo "doctor: OK (pins only)"; exit 0; } || { echo "doctor: $fails failing check(s)"; exit 1; }
+fi
 
 # Catalog: card titles (first `seg("…")`, `mark("Name")` or `mark(if … { "Name" }`) = "⌁ Name", of
 # Card::new / `let mut title`) in ui.rs == '## ' headings in cards.md, same order. The optional space

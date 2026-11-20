@@ -152,6 +152,34 @@ quick
 [ "$rc" = 0 ] || fail "clean fixture exit $rc"
 [ ! -s "$root/err" ] || fail 'clean fixture stderr'
 grep -qF 'doctor: OK' "$root/out" || fail 'clean fixture not approved'
+# --pins: guard/pin validation only, with no cargo invocation at all (R1-002/R1-003).
+set +e
+PATH="$tools:$PATH" GS3_REPO="$repo" CARGO_TARGET_DIR="$target" CARGO_LOG="$root/pins-cargo.log" bash "$skill/scripts/doctor.sh" --pins > "$root/out" 2> "$root/err"
+rc=$?
+set -e
+[ "$rc" = 0 ] || fail "--pins exit $rc"
+[ ! -s "$root/err" ] || fail '--pins stderr'
+[ ! -e "$root/pins-cargo.log" ] || fail '--pins must not invoke cargo'
+grep -qF 'PASS  read-only guard' "$root/out" || fail '--pins read-only guard'
+grep -qF 'PASS  secret guard' "$root/out" || fail '--pins secret guard'
+grep -qF 'PASS  no polling sleeps' "$root/out" || fail '--pins sleep guard'
+grep -qF 'doctor: OK (pins only)' "$root/out" || fail '--pins approval'
+# R3-002: a relative CARGO_TARGET_DIR is interpreted by Cargo from the HUD directory; the doctor
+# must resolve BIN the same way, or a successful build renders a stale or missing binary.
+mkdir -p "$repo/gs3/hud/reltarget/release"
+printf '#!/bin/bash\nprintf "Title\\n"\n' > "$repo/gs3/hud/reltarget/release/gs3-hud"
+chmod +x "$repo/gs3/hud/reltarget/release/gs3-hud"
+set +e
+PATH="$tools:$PATH" GS3_REPO="$repo" CARGO_TARGET_DIR=reltarget CARGO_LOG="$root/rel.log" GS3_PROFILE_SOCKET_DIR=poison bash "$skill/scripts/doctor.sh" > "$root/out" 2> "$root/err"
+rc=$?
+set -e
+[ "$rc" = 0 ] || fail "relative target exit $rc"
+[ ! -s "$root/err" ] || fail 'relative target stderr'
+grep -qF "test --release|unset|$repo/gs3/hud/reltarget" "$root/rel.log" || fail 'relative target: cargo env not resolved against the HUD directory'
+grep -qF "build --release|poison|$repo/gs3/hud/reltarget" "$root/rel.log" || fail 'relative target: build env'
+grep -qF 'PASS  --once render:' "$root/out" || fail 'relative target: BIN not resolved against the HUD directory'
+! grep -qF 'WARN  binary not built' "$root/out" || fail 'relative target: binary not found'
+grep -qF 'doctor: OK' "$root/out" || fail 'relative target approval'
 narrow 'unpinned write' "$repo/gs3/hud/src/sources.rs" 'fs::write("fresh", x);' 'FAIL  read-only guard'
 narrow 'unpinned spawn' "$repo/gs3/hud/src/sources.rs" 'let _ = Command::new("sh").spawn();' 'unexpected process spawn:'
 narrow 'unpinned bearer token' "$repo/gs3/hud/src/sources/spotify.rs" 'let _ = "Authorization: Bearer {token}";' 'FAIL  secret guard'
@@ -196,4 +224,18 @@ quick
 [ "$rc" = 0 ] || fail "fixture corrupted after the cases: doctor exit $rc"
 [ ! -s "$root/err" ] || fail 'post-case clean stderr'
 grep -qF 'doctor: OK' "$root/out" || fail 'fixture corrupted after the cases'
+# R1-002/R1-003: the pins must also hold against the REAL gs3 sources. The fabricated fixture
+# proves the mechanism; this run proves the current tree, so a pin that drifted from the real
+# sources fails this suite loudly instead of surfacing only in a human doctor run.
+real_repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+set +e
+GS3_REPO="$real_repo" bash "$skill/scripts/doctor.sh" --pins > "$root/out" 2> "$root/err"
+rc=$?
+set -e
+[ "$rc" = 0 ] || fail "real-tree pins drifted: doctor --pins exit $rc"
+[ ! -s "$root/err" ] || fail 'real-tree stderr'
+grep -qF 'PASS  read-only guard' "$root/out" || fail 'real-tree read-only guard'
+grep -qF 'PASS  secret guard' "$root/out" || fail 'real-tree secret guard'
+grep -qF 'PASS  no polling sleeps' "$root/out" || fail 'real-tree sleep guard'
+grep -qF 'doctor: OK (pins only)' "$root/out" || fail 'real-tree pins approval'
 printf 'PASS doctor portability and guard diagnostics\n'
