@@ -24,14 +24,16 @@ prod="$(for f in $(find "$HUD/src" -name '*.rs' | sort); do awk '/#\[cfg\(test\)
 # pattern and its exact count, so the exception covers that line and nothing else: an operation that
 # moves no longer matches, and a pin whose count changed reports itself as a failure instead of
 # quietly covering whatever took its place. `filter_pins` drops only those exact lines.
-PINS=""; pinfail=""; secfail=""; pollfail=""; PINTO=pinfail
-pin(){ # <what> <file:line pattern> <expected count>
-  local what="$1" pat="$2" want="$3" got lines msg
+PINS=""; pinfail=""; secfail=""; pollfail=""
+pin(){ # <failure bucket> <what> <file:line pattern> <expected count>
+  # Each pin names the guard bucket its drift must be reported under (pinfail: read-only/spawn,
+  # secfail: secret, pollfail: sleep), so a drifted pin is never attributed to another guard.
+  local dest="$1" what="$2" pat="$3" want="$4" got lines msg
   lines="$(grep -E -- "$pat" <<<"$prod")"; got="$(grep -c . <<<"$lines")"
   PINS+="$lines"$'\n'
   [ "$got" -eq "$want" ] && return 0
   msg="$what: expected exactly $want approved line(s), found $got"
-  if [ -n "${!PINTO}" ]; then printf -v "$PINTO" '%s\n%s' "${!PINTO}" "$msg"; else printf -v "$PINTO" '%s' "$msg"; fi
+  if [ -n "${!dest}" ]; then printf -v "$dest" '%s\n%s' "${!dest}" "$msg"; else printf -v "$dest" '%s' "$msg"; fi
 }
 filter_pins(){ # stdin minus the exact lines pinned above
   local line
@@ -41,41 +43,39 @@ filter_pins(){ # stdin minus the exact lines pinned above
   done
 }
 # Read-only guard, approved baseline: the HUD's own runtime files.
-pin 'sources.rs own-socket cleanup' '/src/sources\.rs:(319: +let _ = fs::remove_file\(&hud_socket\);|760: +let _=fs::remove_file\(&socket\);)$' 2
-pin 'sources.rs preview cache rewrite of the shown text' '/src/sources\.rs:3(45|58): +if open\.as_ref\(\)\.is_some_and.*let _ = fs::write\(&path, text\); continue \}$' 2
-pin 'sources.rs preview cache write' '/src/sources\.rs:3(48|61): +if fs::write\(&path, text\)\.is_err\(\) \{ continue \}$' 2
-pin 'media.rs media log' '/src/sources/media\.rs:28: +if let Ok\(mut file\) = std::fs::OpenOptions::new\(\)\.create\(true\)\.append\(true\)\.open\(path\) \{$' 1
-pin 'media.rs own-socket cleanup' '/src/sources/media\.rs:461: +let _ = std::fs::remove_file\(&sock\);$' 1
-pin 'spotify.rs credentials file 0600 create' '/src/sources/spotify\.rs:90: +let mut file = std::os::unix::fs::OpenOptionsExt::mode\(fs::OpenOptions::new\(\)\.write\(true\)\.create_new\(true\), 0o600\)$' 1
-pin 'spotify.rs credentials file rename and cleanup' '/src/sources/spotify\.rs:9(7|8): +(written\.and_then\(.*fs::rename\(&tmp, path\)|let _ = fs::remove_file\(&tmp\);)' 2
-pin 'spotify.rs unix open-options import (no operation)' '/src/sources/spotify\.rs:687: +use std::os::unix::.fs::.DirBuilderExt, OpenOptionsExt' 1
-pin 'spotify.rs fifo/input guard files 0600' '/src/sources/spotify\.rs:70(4|6): +fs::OpenOptions::new\(\)\.write\(true\)\.create_new\(true\)\.mode\(0o600\)\.open\(&(input|output)\)\.ok\(\)\?;$' 2
-pin 'spotify.rs fifo/input guard cleanup' '/src/sources/spotify\.rs:7(19|20): +let _ = fs::remove_file\(&(input|output)\);$' 2
-pin 'ui.rs debug log' '/src/ui\.rs:375: +if let Ok\(mut log\) = std::fs::OpenOptions::new\(\)\.create\(true\)\.append\(true\)\.open\(path\) \{$' 1
+pin pinfail 'sources.rs own-socket cleanup' '/src/sources\.rs:(319: +let _ = fs::remove_file\(&hud_socket\);|760: +let _=fs::remove_file\(&socket\);)$' 2
+pin pinfail 'sources.rs preview cache rewrite of the shown text' '/src/sources\.rs:3(45|58): +if open\.as_ref\(\)\.is_some_and.*let _ = fs::write\(&path, text\); continue \}$' 2
+pin pinfail 'sources.rs preview cache write' '/src/sources\.rs:3(48|61): +if fs::write\(&path, text\)\.is_err\(\) \{ continue \}$' 2
+pin pinfail 'media.rs media log' '/src/sources/media\.rs:28: +if let Ok\(mut file\) = std::fs::OpenOptions::new\(\)\.create\(true\)\.append\(true\)\.open\(path\) \{$' 1
+pin pinfail 'media.rs own-socket cleanup' '/src/sources/media\.rs:461: +let _ = std::fs::remove_file\(&sock\);$' 1
+pin pinfail 'spotify.rs credentials file 0600 create' '/src/sources/spotify\.rs:90: +let mut file = std::os::unix::fs::OpenOptionsExt::mode\(fs::OpenOptions::new\(\)\.write\(true\)\.create_new\(true\), 0o600\)$' 1
+pin pinfail 'spotify.rs credentials file rename and cleanup' '/src/sources/spotify\.rs:9(7|8): +(written\.and_then\(.*fs::rename\(&tmp, path\)|let _ = fs::remove_file\(&tmp\);)' 2
+pin pinfail 'spotify.rs unix open-options import (no operation)' '/src/sources/spotify\.rs:687: +use std::os::unix::.fs::.DirBuilderExt, OpenOptionsExt' 1
+pin pinfail 'spotify.rs fifo/input guard files 0600' '/src/sources/spotify\.rs:70(4|6): +fs::OpenOptions::new\(\)\.write\(true\)\.create_new\(true\)\.mode\(0o600\)\.open\(&(input|output)\)\.ok\(\)\?;$' 2
+pin pinfail 'spotify.rs fifo/input guard cleanup' '/src/sources/spotify\.rs:7(19|20): +let _ = fs::remove_file\(&(input|output)\);$' 2
+pin pinfail 'ui.rs debug log' '/src/ui\.rs:375: +if let Ok\(mut log\) = std::fs::OpenOptions::new\(\)\.create\(true\)\.append\(true\)\.open\(path\) \{$' 1
 # Spawns, approved baseline: git and the panel window in sources.rs, the JXA geometry probe and mpv in
 # media.rs, curl and librespot in spotify.rs. Any other spawn — a new one in sources.rs included —
 # stays in the guard below.
-pin 'sources.rs run() spawn' '/src/sources\.rs:20: +let mut child=Command::new\(program\)' 1
-pin 'sources.rs git snapshot spawn' '/src/sources\.rs:105: +let mut child=Command::new\("git"\)' 1
-pin 'sources.rs panel window spawn (text)' '/src/sources\.rs:351: +let spawned = std::process::Command::new\(bin\)\.args\(args\)\.arg\(&path\)\.spawn\(\);$' 1
-pin 'sources.rs panel window spawn (markdown)' '/src/sources\.rs:366: +let spawned = std::process::Command::new\(bin\)\.args\(args\)\.arg\(&path\)\.spawn\(\);$' 1
-pin 'sources.rs panel window spawn (image)' '/src/sources\.rs:376: +\.arg\("--image"\)\.arg\(&file\)\.spawn\(\);$' 1
-pin 'media.rs JXA window geometry spawn' '/src/sources/media\.rs:216: +let mut child = Command::new\("osascript"\)' 1
-pin 'media.rs mpv socket spawn' '/src/sources/media\.rs:468: +\.spawn\(\)\.ok\(\)\?;$' 1
-pin 'spotify.rs curl spawn' '/src/sources/spotify\.rs:232: +\.spawn\(\)$' 1
-pin 'spotify.rs librespot spawn' '/src/sources/spotify\.rs:770: +let mut child = Command::new\(tool\)\.args\(librespot_args' 1
+pin pinfail 'sources.rs run() spawn' '/src/sources\.rs:20: +let mut child=Command::new\(program\)' 1
+pin pinfail 'sources.rs git snapshot spawn' '/src/sources\.rs:105: +let mut child=Command::new\("git"\)' 1
+pin pinfail 'sources.rs panel window spawn (text)' '/src/sources\.rs:351: +let spawned = std::process::Command::new\(bin\)\.args\(args\)\.arg\(&path\)\.spawn\(\);$' 1
+pin pinfail 'sources.rs panel window spawn (markdown)' '/src/sources\.rs:366: +let spawned = std::process::Command::new\(bin\)\.args\(args\)\.arg\(&path\)\.spawn\(\);$' 1
+pin pinfail 'sources.rs panel window spawn (image)' '/src/sources\.rs:376: +\.arg\("--image"\)\.arg\(&file\)\.spawn\(\);$' 1
+pin pinfail 'media.rs JXA window geometry spawn' '/src/sources/media\.rs:216: +let mut child = Command::new\("osascript"\)' 1
+pin pinfail 'media.rs mpv socket spawn' '/src/sources/media\.rs:468: +\.spawn\(\)\.ok\(\)\?;$' 1
+pin pinfail 'spotify.rs curl spawn' '/src/sources/spotify\.rs:232: +\.spawn\(\)$' 1
+pin pinfail 'spotify.rs librespot spawn' '/src/sources/spotify\.rs:770: +let mut child = Command::new\(tool\)\.args\(librespot_args' 1
 # Secret guard, approved baseline (human decision L24, 2026-11-19): the Spotify bearer token travels in
 # curl's argv. A token in argv is accepted as a local risk — argv is readable by the same user's other
 # processes — and this decision does not move it into a config file or an environment variable. Exactly
 # these two lines; any other secret-bearing name still fails.
-PINTO=secfail
-pin 'spotify.rs bearer token in curl argv' '/src/sources/spotify\.rs:3(34|51): +.*Authorization: Bearer \{token\}' 2
+pin secfail 'spotify.rs bearer token in curl argv' '/src/sources/spotify\.rs:3(34|51): +.*Authorization: Bearer \{token\}' 2
 # Sleep guard, approved baseline: bounded waits, not polling.
-PINTO=pollfail
-pin 'sources.rs bounded child wait 20 ms' '/src/sources\.rs:112: +thread::sleep\(Duration::from_millis\(20\)\);$' 1
-pin 'media.rs socket connect retry 100 ms' '/src/sources/media\.rs:472: +thread::sleep\(Duration::from_millis\(100\)\);$' 1
-pin 'spotify.rs would-block retry 100 ms' '/src/sources/spotify\.rs:280: +Err\(e\) if e\.kind\(\) == std::io::ErrorKind::WouldBlock.*thread::sleep\(Duration::from_millis\(100\)\),$' 1
-pin 'spotify.rs device discovery bounded poll' '/src/sources/spotify\.rs:811: +match discover_with\(.*thread::sleep\(POLL\)\) \{$' 1
+pin pollfail 'sources.rs bounded child wait 20 ms' '/src/sources\.rs:112: +thread::sleep\(Duration::from_millis\(20\)\);$' 1
+pin pollfail 'media.rs socket connect retry 100 ms' '/src/sources/media\.rs:472: +thread::sleep\(Duration::from_millis\(100\)\);$' 1
+pin pollfail 'spotify.rs would-block retry 100 ms' '/src/sources/spotify\.rs:280: +Err\(e\) if e\.kind\(\) == std::io::ErrorKind::WouldBlock.*thread::sleep\(Duration::from_millis\(100\)\),$' 1
+pin pollfail 'spotify.rs device discovery bounded poll' '/src/sources/spotify\.rs:811: +match discover_with\(.*thread::sleep\(POLL\)\) \{$' 1
 # Single exception: config.rs save() writes the HUD's own --config file (temp + rename, cleanup on failure).
 bad="$(grep -E 'fs::write|File::create|OpenOptions|create_dir|remove_file|remove_dir|fs::rename|SQLITE_OPEN_READ_WRITE|Connection::open\(|"send-text"|"send-keys"|"pane\.(send[a-z_]*|focus|close|run|split)"|"workspace\.(close|create)"' <<<"$prod" \
   | grep -vE '^[^:]*/src/config\.rs:[0-9]+: +(fs::write\(&tmp, body\)\.and_then\(\|_\| fs::rename\(&tmp, path\)\)|.*let _ = fs::remove_file\(&tmp\))' \

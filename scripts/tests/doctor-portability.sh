@@ -8,12 +8,14 @@ cp skills/gs3-sidebar/scripts/doctor.sh "$skill/scripts/doctor.sh"
 # Baseline sources: every approved exception line is written at its exact real line number, so the
 # pinned patterns and their exact counts are exercised the way they are in the tree. Everything in
 # between is padding that matches no guard.
-fill(){ # <path> <lineno=text>...
+fill(){ # <path> <lineno=text>... — pairs must arrive in increasing line order: an out-of-order
+  # pair would otherwise silently write its line at the wrong number, so it aborts loudly.
   local path="$1"; shift
   local n=1 pair num text
   : > "$path"
   for pair in "$@"; do
     num="${pair%%=*}"; text="${pair#*=}"
+    [ "$num" -ge "$n" ] || { printf 'fill: %s: line %s is not after line %s\n' "$path" "$num" "$((n-1))" >&2; exit 1; }
     while [ "$n" -lt "$num" ]; do printf '// pad\n' >> "$path"; n=$((n+1)); done
     printf '%s\n' "$text" >> "$path"
     n=$((n+1))
@@ -126,16 +128,22 @@ set -e
 grep -qF 'fs::write("fresh", x)' "$root/out" || fail 'fresh write not diagnosed'
 cmp -s "$root/before" "$repo/gs3/hud/src/unsafe.rs" || fail 'fresh unsafe fixture changed'
 # An exception is a line, never a category: any allowed-category line the approved patterns do not pin
-# must still fail. Each case appends one line to a baseline source and restores it afterwards.
+# must still fail. Every case mutates one baseline source and restores it byte-exactly afterwards.
 quick(){ set +e; PATH="$tools:$PATH" GS3_REPO="$repo" CARGO_TARGET_DIR="$target" bash "$skill/scripts/doctor.sh" --quick > "$root/out" 2> "$root/err"; rc=$?; set -e; }
-narrow(){ # <what> <file> <added line> <expected diagnostic>
-  cp "$2" "$root/case.bak"
-  printf '%s\n' "$3" >> "$2"
+case_begin(){ cp "$1" "$root/case.bak"; case_file="$1"; }
+case_expect(){ # <what> <expected diagnostic substring>...
+  local what="$1"; shift; local g
   quick
-  grep -qF "$4" "$root/out" || { cp "$root/case.bak" "$2"; fail "$1: missing '$4'"; }
-  [ "$rc" = 1 ] || { cp "$root/case.bak" "$2"; fail "$1: doctor exit $rc"; }
-  [ ! -s "$root/err" ] || { cp "$root/case.bak" "$2"; fail "$1: stderr"; }
-  cp "$root/case.bak" "$2"
+  for g in "$@"; do grep -qF -- "$g" "$root/out" || { cp "$root/case.bak" "$case_file"; fail "$what: missing '$g'"; }; done
+  [ "$rc" = 1 ] || { cp "$root/case.bak" "$case_file"; fail "$what: doctor exit $rc"; }
+  [ ! -s "$root/err" ] || { cp "$root/case.bak" "$case_file"; fail "$what: stderr"; }
+  cp "$root/case.bak" "$case_file"
+  cmp -s "$root/case.bak" "$case_file" || fail "$what: restore left the fixture changed"
+}
+narrow(){ # <what> <file> <added line> <expected diagnostic>
+  case_begin "$2"
+  printf '%s\n' "$3" >> "$2"
+  case_expect "$1" "$4"
 }
 # A clean fixture must pass: every approved baseline line is pinned, padded BSD wc counts still mean
 # exactly one.
@@ -149,13 +157,43 @@ narrow 'unpinned spawn' "$repo/gs3/hud/src/sources.rs" 'let _ = Command::new("sh
 narrow 'unpinned bearer token' "$repo/gs3/hud/src/sources/spotify.rs" 'let _ = "Authorization: Bearer {token}";' 'FAIL  secret guard'
 narrow 'unpinned sleep' "$repo/gs3/hud/src/sources/spotify.rs" 'thread::sleep(Duration::from_millis(20));' 'FAIL  sleep outside reconnect backoff'
 narrow 'third pane.focus request' "$repo/gs3/hud/src/sources.rs" '        ("pane.focus",json!({"pane_id":id})),' 'pane.focus: expected exactly 2 fixed request, found 3'
-# A pinned line that moves stops matching: its count deviates and the doctor names the missing pin
-# instead of silently covering whatever took its place.
-cp "$repo/gs3/hud/src/sources/spotify.rs" "$root/case.bak"
+# R3-003: a drifted pin reports under its own guard's message. A shifted sources.rs drifts the
+# read-only and spawn pins: the pin failures land under the read-only guard and the unpinned
+# survivors under the spawn guard — never silently filtered.
+case_begin "$repo/gs3/hud/src/sources.rs"
+awk 'BEGIN{print "// moved"}1' "$root/case.bak" > "$repo/gs3/hud/src/sources.rs"
+case_expect 'moved read-only and spawn pins' \
+  'FAIL  read-only guard: write/control API in production code' \
+  'sources.rs own-socket cleanup: expected exactly 2 approved line(s), found 0' \
+  'sources.rs git snapshot spawn: expected exactly 1 approved line(s), found 0' \
+  'unexpected process spawn:'
+# A shifted media.rs drifts the sleep pin: its own drifted message plus the unpinned sleep.
+case_begin "$repo/gs3/hud/src/sources/media.rs"
+awk 'BEGIN{print "// moved"}1' "$root/case.bak" > "$repo/gs3/hud/src/sources/media.rs"
+case_expect 'moved sleep pin' \
+  'FAIL  sleep guard exception drifted' \
+  'media.rs socket connect retry 100 ms: expected exactly 1 approved line(s), found 0' \
+  'FAIL  sleep outside reconnect backoff (polling?)'
+# A shifted spotify.rs drifts the secret pin: its own drifted message plus the unpinned bearer lines.
+case_begin "$repo/gs3/hud/src/sources/spotify.rs"
 awk 'BEGIN{print "// moved"}1' "$root/case.bak" > "$repo/gs3/hud/src/sources/spotify.rs"
+case_expect 'moved secret pin' \
+  'spotify.rs bearer token in curl argv: expected exactly 2 approved line(s), found 0' \
+  'FAIL  secret guard: secret-bearing names in production code' \
+  'FAIL  secret guard exception drifted'
+# R3-006: a byte-identical copy of a pinned spawn line at a NEW line number is not the pinned
+# line (the file:line prefix differs), so it must surface as an unpinned spawn, not ride the pin.
+case_begin "$repo/gs3/hud/src/sources.rs"
+printf '%s\n' '                    let spawned = std::process::Command::new(bin).args(args).arg(&path).spawn();' >> "$repo/gs3/hud/src/sources.rs"
+case_expect 'duplicate pinned line copy' 'unexpected process spawn:'
+# R3-006: a two-count pin that lost one of its lines reports the combined count it found.
+case_begin "$repo/gs3/hud/src/sources.rs"
+awk '{ if (index($0, "up == key") > 0) print "// one pinned rewrite line removed"; else print }' "$root/case.bak" > "$repo/gs3/hud/src/sources.rs"
+case_expect 'half of a two-count pin' 'sources.rs preview cache rewrite of the shown text: expected exactly 2 approved line(s), found 1'
+# R3-005: the fixture must still be pristine after every case — a restore that silently left a
+# mutation behind fails here instead of ending the suite in PASS.
 quick
-grep -qF 'spotify.rs bearer token in curl argv: expected exactly 2 approved line(s), found 0' "$root/out" || { cp "$root/case.bak" "$repo/gs3/hud/src/sources/spotify.rs"; fail 'moved pinned line not reported'; }
-[ "$rc" = 1 ] || { cp "$root/case.bak" "$repo/gs3/hud/src/sources/spotify.rs"; fail "moved pinned line exit $rc"; }
-[ ! -s "$root/err" ] || { cp "$root/case.bak" "$repo/gs3/hud/src/sources/spotify.rs"; fail 'moved pinned line stderr'; }
-cp "$root/case.bak" "$repo/gs3/hud/src/sources/spotify.rs"
+[ "$rc" = 0 ] || fail "fixture corrupted after the cases: doctor exit $rc"
+[ ! -s "$root/err" ] || fail 'post-case clean stderr'
+grep -qF 'doctor: OK' "$root/out" || fail 'fixture corrupted after the cases'
 printf 'PASS doctor portability and guard diagnostics\n'
