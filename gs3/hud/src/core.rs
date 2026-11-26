@@ -228,9 +228,9 @@ pub struct Costs { pub today:f64, pub week:f64, pub sessions:Vec<SessionCost> }
 /// One session's own spend: the day its file name carries and what it cost.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionCost { pub day:String, pub cost:f64 }
-/// Bounded handoff body: first lines only, each capped (the card shows even fewer).
+/// Keep every nonempty line for scrolling; bound each source line independently.
 pub fn handoff_lines(content:&str)->Vec<String> {
-    content.lines().map(str::trim).filter(|l|!l.is_empty()).take(40).map(|l|l.chars().take(300).collect()).collect()
+    content.lines().map(str::trim).filter(|l|!l.is_empty()).map(|l|l.chars().take(300).collect()).collect()
 }
 /// Reference `formatRelativeTime`.
 pub fn ago(at:Option<i64>,now:i64)->String {
@@ -858,7 +858,7 @@ refs/heads/gone\tgone\torigin/gone\t[gone]\t2 weeks ago\n";
         for invalid in ["usage: --version", "tool 1.2.3oops", "tool 1x.2y.3z", "tool 1.2", "tool 1.2.3-"] { assert_eq!(clean_version(invalid),None); }
         assert_eq!(clean_version("tool v1.2.3-rc.1+build.7").as_deref(),Some("1.2.3-rc.1+build.7"));
         let long="x".repeat(500); let body=format!("## Goal\n\n- a\n{long}\n")+&"l\n".repeat(60);
-        let l=handoff_lines(&body); assert_eq!(l.len(),40); assert_eq!(&l[..2],["## Goal","- a"]); assert_eq!(l[2].chars().count(),300);
+        let l=handoff_lines(&body); assert_eq!(l.len(),63); assert_eq!(&l[..2],["## Goal","- a"]); assert_eq!(l[2].chars().count(),300);
     }
     #[test]
     fn roster_merges_settings_agents_and_tasks() {

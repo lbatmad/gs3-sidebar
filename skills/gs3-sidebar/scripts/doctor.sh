@@ -61,7 +61,7 @@ pin pinfail 'spotify.rs credentials file rename and cleanup' '/src/sources/spoti
 pin pinfail 'spotify.rs unix open-options import (no operation)' '/src/sources/spotify\.rs:687: +use std::os::unix::.fs::.DirBuilderExt, OpenOptionsExt' 1
 pin pinfail 'spotify.rs fifo/input guard files 0600' '/src/sources/spotify\.rs:70(4|6): +fs::OpenOptions::new\(\)\.write\(true\)\.create_new\(true\)\.mode\(0o600\)\.open\(&(input|output)\)\.ok\(\)\?;$' 2
 pin pinfail 'spotify.rs fifo/input guard cleanup' '/src/sources/spotify\.rs:7(19|20): +let _ = fs::remove_file\(&(input|output)\);$' 2
-pin pinfail 'ui.rs debug log' '/src/ui\.rs:375: +if let Ok\(mut log\) = std::fs::OpenOptions::new\(\)\.create\(true\)\.append\(true\)\.open\(path\) \{$' 1
+pin pinfail 'ui.rs debug log' '/src/ui\.rs:377: +if let Ok\(mut log\) = std::fs::OpenOptions::new\(\)\.create\(true\)\.append\(true\)\.open\(path\) \{$' 1
 # Spawns, approved baseline: git and the panel window in sources.rs, the JXA geometry probe and mpv in
 # media.rs, curl and librespot in spotify.rs. Any other spawn — a new one in sources.rs included —
 # stays in the guard below.

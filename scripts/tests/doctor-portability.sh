@@ -30,7 +30,7 @@ fill "$repo/gs3/hud/src/ui.rs" \
   '4=fn state_card(s:&State,w:usize)->Option<Card>{' \
   '5=    let mut c = Card::new("c", mark("Cond", tone));' \
   '6=}' \
-  '375=        if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(path) {'
+  '377=        if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(path) {'
 printf '## Title\n## ⌁ Cond\n' > "$skill/references/cards.md"
 printf 'fs::write(&tmp, body).and_then(|_| fs::rename(&tmp, path))\n' > "$repo/gs3/hud/src/config.rs"
 fill "$repo/gs3/hud/src/sources.rs" \

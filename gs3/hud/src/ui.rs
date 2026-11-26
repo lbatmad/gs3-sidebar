@@ -53,6 +53,7 @@ pub struct Ui {
     pub track_scroll: usize,
     /// Which 25 rows of the graph the GIT card is showing.
     pub git_scroll: usize,
+    pub handoff_scroll: usize,
     pub yt_lists: Option<String>, pub video_scroll: usize,
     /// Explicit click on the Flameshot icon; main consumes this intent off the render path.
     pub screenshot: bool,
@@ -81,7 +82,7 @@ impl Ui {
 pub enum Action { Tab(Tab), Cycle(i32), Collapse(String), Hide(Tab), Edit, EditCommitMessage, ScrollTo(usize), GitView(GitView), Branch(Option<String>), File(String),
     /// MEDIA · `⌁ Pistas`: the index of the first track row to show, so the wheel can scroll a long
     /// playlist inside its card.
-    ScrollList(usize), ScrollVideos(usize), ScrollGraph(usize), YtLists, YtOpenPlaylist(String), YtPlayVideo(usize), Commit(String),
+    ScrollList(usize), ScrollVideos(usize), ScrollGraph(usize), ScrollHandoff(usize), YtLists, YtOpenPlaylist(String), YtPlayVideo(usize), Commit(String),
     /// GIT · Cambios: stage/unstage one path, stage/unstage everything, or commit the index.
     Stage(String), Unstage(String), StageAll, UnstageAll, CommitNow,
     /// TREE: toggle a folder, fold every folder, open a changed file's diff in GIT, select an unchanged file.
@@ -159,6 +160,7 @@ pub fn act(ui: &mut Ui, a: Action) {
         Action::ScrollTo(n) => ui.scroll[ui.tab.index()] = n,
         Action::ScrollList(n) => ui.track_scroll = n,
         Action::ScrollGraph(n) => ui.git_scroll = n,
+        Action::ScrollHandoff(n) => ui.handoff_scroll = n,
         Action::GitView(v) => ui.git_view = v,
         // Clicking the selected branch again (or ✕) closes the inspector and its file.
         Action::Branch(b) => { ui.git_file = None; ui.git_commit = None; ui.git_branch = if b.is_some() && b == ui.git_branch { None } else { b }; }
@@ -355,7 +357,7 @@ impl Card {
 pub struct Hit { pub row: usize, pub x0: usize, pub x1: usize, pub action: Action }
 /// What a card's own list is: the wheel scrolls the list the hand is over, and each one keeps its offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ListKind { Tracks, Videos, Graph }
+pub enum ListKind { Tracks, Videos, Graph, Handoff }
 /// A card that scrolls its own rows: its first screen row, how many rows it shows, and where the list
 /// stands. Screen rows are absolute, like [`Hit`], so the wheel can tell which card the pointer is on.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -396,7 +398,7 @@ pub fn wheel(f: &Frame, row: usize, down: bool) -> Option<Action> {
     // sections below it would be unreachable.
     if let Some(l) = f.lists.iter().find(|l| (l.top..l.top + l.height).contains(&row)) {
         let n = if down { (l.scroll + 3).min(l.max_scroll) } else { l.scroll.saturating_sub(3) };
-        if n != l.scroll { return Some(match l.kind { ListKind::Graph => Action::ScrollGraph(n), ListKind::Videos => Action::ScrollVideos(n), ListKind::Tracks => Action::ScrollList(n) }) }
+        if n != l.scroll { return Some(match l.kind { ListKind::Handoff => Action::ScrollHandoff(n), ListKind::Graph => Action::ScrollGraph(n), ListKind::Videos => Action::ScrollVideos(n), ListKind::Tracks => Action::ScrollList(n) }) }
     }
     let n = if down { (f.scroll + 3).min(f.max_scroll) } else { f.scroll.saturating_sub(3) };
     (n != f.scroll).then_some(Action::ScrollTo(n))
@@ -426,7 +428,7 @@ impl Body {
         if !collapsed {
             if let Some(range) = &c.video { self.video = Some(start + 1 + range.start..start + 1 + range.end); }
             // Title included: the whole visible card takes the wheel, which is where the hand is.
-            if let Some((scroll, max_scroll)) = c.list { let kind = match c.id { "videos" => ListKind::Videos, "git" => ListKind::Graph, _ => ListKind::Tracks };
+            if let Some((scroll, max_scroll)) = c.list { let kind = match c.id { "handoff" => ListKind::Handoff, "videos" => ListKind::Videos, "git" => ListKind::Graph, _ => ListKind::Tracks };
             self.lists.push(ListWindow { top: start, height: c.rows.len() + 1, scroll, max_scroll, kind }); }
             for (i, x0, x1, a) in c.hits { self.hits.push(Hit { row: start + 1 + i, x0: PAD + x0, x1: PAD + x1, action: a }); }
             self.lines.extend(c.rows);
@@ -1525,9 +1527,12 @@ fn handoff_card(s: &State, w: usize) -> Card {
             body.push(vec![seg("✦ ", Pink), seg(l.trim_start_matches('#').trim(), Gold)]);
         } else { for p in wrap(l, inner.saturating_sub(2)) { body.push(highlight(&p, Cyan)); } }
     }
-    let more = body.len().saturating_sub(HANDOFF_ROWS);
-    for r in body.into_iter().take(HANDOFF_ROWS) { c.row(r, vec![]); }
-    if more > 0 { c.row(vec![seg(format!("… {more} líneas más"), Dim)], vec![]); }
+    let total = body.len();
+    let max = total.saturating_sub(HANDOFF_ROWS);
+    let first = s.ui.handoff_scroll.min(max);
+    for r in body.into_iter().skip(first).take(HANDOFF_ROWS) { c.row(r, vec![]); }
+    if max > 0 { c.extra = vec![(seg(format!("{}-{}/{total} ", first + 1, first + HANDOFF_ROWS), Dim), None)]; }
+    c.scrolls(first, max);
     c.row(vec![], vec![]);
     c
 }
@@ -3159,11 +3164,20 @@ mod tests {
         for w in [20u16, 36, 38, 42, 80] { for x in render_lines(&s, w) { assert!(x.width() <= w as usize, "{w} {x:?}"); } }
     }
     #[test]
-    fn long_handoff_is_bounded() {
+    fn long_handoff_scrolls_inside_its_card() {
         let mut s = sample(); s.ui.tab = Tab::Mem;
         s.engram.handoff = Some(Handoff { id: 1, kind: "session_summary".into(), at: None, lines: (0..40).map(|i| format!("line {i}")).collect() });
         let l = render_lines(&s, 42); find(&l, "#1 session_summary").contains("nunca"); find(&l, "line 23"); assert!(!l.iter().any(|x| x.contains("line 24")));
-        find(&l, "… 16 líneas más");
+        let f = frame(&s, 42, 32);
+        let (_, y) = at(&f, "line 0");
+        let step = wheel(&f, y, true).expect("scroll the summary");
+        act(&mut s.ui, step);
+        assert_eq!(s.ui.scroll[Tab::Mem.index()], 0);
+        find(&render_lines(&s, 42), "line 26");
+        for _ in 0..5 { let next = wheel(&frame(&s, 42, 32), y, true).unwrap(); act(&mut s.ui, next); }
+        find(&render_lines(&s, 42), "line 39");
+        assert_eq!(wheel(&frame(&s, 42, 32), y, true), Some(Action::ScrollTo(3)));
+        assert_eq!(wheel(&frame(&s, 42, 32), y, false), Some(Action::ScrollHandoff(13)));
     }
     #[test]
     fn todos_card_mirrors_the_session_checklist() {

@@ -89,7 +89,7 @@
 - No buttons: the reference's dashboard / sync now / enroll actions are omitted (read-only sidecar).
 
 ## 🧠 Active Handoff
-- Tab 4:MEM. Latest `session_summary` observation of the project: `#id type` (cyan, gold) + relative date (`recién`, `hace Ns/m/h/d`, `nunca`), divider, blank, body: `- ` items → `  • ` (cut to the row), `#`/`…:` headers → `✦ ` gold, prose wrapped cyan; `main/develop/master` mint, `#N` gold, `->` → pink `➔`. At most 24 body rows, then `… N líneas más`. Body source capped at 40 lines × 300 chars.
+- Tab 4:MEM. Latest `session_summary` observation of the project: `#id type` (cyan, gold) + relative date (`recién`, `hace Ns/m/h/d`, `nunca`), divider, blank, body: `- ` items → `  • ` (cut to the row), `#`/`…:` headers → `✦ ` gold, prose wrapped cyan; `main/develop/master` mint, `#N` gold, `->` → pink `➔`. Wheel over the card to scroll a 24-row window; the title shows the visible range. At either end the tab resumes scrolling. All nonempty source lines are available (300 chars per line).
 - Empty: `Sin resumen de sesión previo` + `(se registra con mem_session_summary)`.
 
 ## ⌁ Stack
