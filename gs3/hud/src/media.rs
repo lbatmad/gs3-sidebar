@@ -52,7 +52,7 @@ pub struct Playlist { pub id: String, pub name: String, pub cover: Option<String
 #[derive(Clone, Debug, PartialEq)]
 pub struct Track { pub id: String, pub title: String, pub artist: String, pub position: usize }
 #[derive(Clone, Debug, PartialEq)]
-pub struct SearchTrack { pub id: String, pub title: String, pub artist: String, pub cover: Option<String> }
+pub struct SearchTrack { pub id: String, pub title: String, pub artist: String, pub album_id: Option<String>, pub cover: Option<String> }
 
 /// `/me/player` reports repeat as one of these three words; the card cycles them in the same order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

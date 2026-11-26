@@ -1595,7 +1595,20 @@ fn spotify_card(s: &State, w: usize, show_cover: bool) -> Card {
     if show_cover {
         for _ in 0..6 { c.row(vec![], vec![]); }
     }
-    c.row(vec![seg("estado · ", Muted), seg(&sp.state, Text)], vec![]);
+    let inner = w.saturating_sub(4);
+    let state_lines = wrap(&format!("estado · {}", sp.state), inner);
+    if state_lines.is_empty() {
+        c.row(vec![seg("estado · ", Muted), seg(&sp.state, Text)], vec![]);
+    } else {
+        for (i, line) in state_lines.into_iter().enumerate() {
+            if i == 0 {
+                let text = line.strip_prefix("estado · ").unwrap_or(&line);
+                c.row(vec![seg("estado · ", Muted), seg(text, Text)], vec![]);
+            } else {
+                c.row(vec![seg("         ", Muted), seg(&line, Text)], vec![]);
+            }
+        }
+    }
     if !sp.linked {
         c.row(vec![seg("creá la app en developer.spotify.com", Dim)], vec![]);
         c.row(vec![seg("guardá el client_id en", Dim)], vec![]);
@@ -2106,7 +2119,7 @@ mod tests {
         apply(&mut s, Event::Ui(Action::SpotifySearch)); apply(&mut s, Event::Key(Key::Enter)); assert!(s.ui.spotify_cmd.is_none());
         s.media.spotify.search_done = true;
         let f = frame(&s, 42, 0); at(&f, "sin resultados");
-        s.media.spotify.results = (0..10).map(|i| crate::media::SearchTrack { id: format!("id{i}"), title: format!("Resultado {i}"), artist: "Artista".into(), cover: None }).collect();
+        s.media.spotify.results = (0..10).map(|i| crate::media::SearchTrack { id: format!("id{i}"), title: format!("Resultado {i}"), artist: "Artista".into(), album_id: None, cover: None }).collect();
         let f = frame(&s, 42, 0);
         for i in 0..10 { let (x,y) = at(&f, &format!("Resultado {i}")); assert_eq!(click(&f, x, y), Some(Action::SpotifyPlayResult(i))); }
         apply(&mut s, Event::Ui(Action::SpotifyPlayResult(9))); assert_eq!(s.ui.spotify_cmd, Some(SpotifyCmd::PlayResult(9)));
@@ -2354,6 +2367,13 @@ mod tests {
         assert_eq!(click(&f, x, y), Some(Action::SpotifyRefresh));
         apply(&mut s, Event::Ui(Action::SpotifyRefresh));
         assert_eq!(s.ui.spotify_cmd, Some(SpotifyCmd::Refresh));
+
+        // Long error or status messages wrap across multiple lines without truncating.
+        s.media.spotify.state = "Spotify: Player command failed: Restriction violated (premium required or market restriction)".into();
+        let c = spotify_card(&s, 42, false);
+        let plain_lines: Vec<String> = c.rows.iter().map(|r| plain(r)).collect();
+        assert!(plain_lines[0].contains("estado · Spotify: Player command"));
+        assert!(plain_lines[1].contains("failed: Restriction violated"));
     }
     #[test]
     fn spotify_card_lists_own_playlists_and_the_playlist_rows() {

@@ -427,7 +427,21 @@ fn play_body(playlist: &str, row: usize, device: &str) -> Value {
     json!({"context_uri": format!("spotify:playlist:{playlist}"), "offset": {"position": row}, "position_ms": 0, "device_id": device})
 }
 
-fn track_play_body(id: &str, device: &str) -> Value { json!({"uris": [format!("spotify:track:{id}")], "device_id": device}) }
+/// When playing a track from search results, Spotify Connect devices reject raw `uris` with
+/// "Restriction violated". Supplying the track's album context (`context_uri`) with `offset.uri`
+/// satisfies Connect playback rules. Fall back to `uris` only if album context is absent.
+fn track_play_body(track: &SearchTrack, device: &str) -> Value {
+    if let Some(ref album_id) = track.album_id {
+        json!({
+            "context_uri": format!("spotify:album:{album_id}"),
+            "offset": {"uri": format!("spotify:track:{}", track.id)},
+            "position_ms": 0,
+            "device_id": device
+        })
+    } else {
+        json!({"uris": [format!("spotify:track:{}", track.id)], "device_id": device})
+    }
+}
 
 /// `PUT /me/player/volume`: the bar's cell, clamped, so no click can ask for 140%.
 fn volume_url(percent: u64, device: &str) -> String { format!("{API}/me/player/volume?volume_percent={}&device_id={}", percent.min(100), encode(device)) }
@@ -437,13 +451,24 @@ fn shuffle_url(state: bool, device: &str) -> String { format!("{API}/me/player/s
 fn repeat_url(repeat: Repeat, device: &str) -> String { format!("{API}/me/player/repeat?state={}&device_id={}", repeat.state(), encode(device)) }
 
 fn search_url(query: &str) -> String { format!("{API}/search?type=track&limit={SEARCH}&q={}", encode(query)) }
+fn queue_url(track_id: &str, device: &str) -> String { format!("{API}/me/player/queue?uri={}&device_id={}", encode(&format!("spotify:track:{track_id}")), encode(device)) }
+fn queue_urls_after(results: &[SearchTrack], row: usize, device: &str) -> Vec<String> {
+    results.iter().skip(row + 1).map(|t| queue_url(&t.id, device)).collect()
+}
 
 fn search_tracks(v: &Value) -> Vec<SearchTrack> {
     v["tracks"]["items"].as_array().into_iter().flatten().filter_map(|item| {
         let id = item["id"].as_str().unwrap_or_default().trim();
         let title = item["name"].as_str().unwrap_or_default().trim();
         let artist = item["artists"][0]["name"].as_str().unwrap_or_default().trim();
-        (!id.is_empty() && !title.is_empty()).then(|| SearchTrack { id: id.into(), title: title.into(), artist: artist.into(), cover: crate::cover::image_url(&item["album"]).map(str::to_owned) })
+        let album_id = item["album"]["id"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        (!id.is_empty() && !title.is_empty()).then(|| SearchTrack {
+            id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            album_id,
+            cover: crate::cover::image_url(&item["album"]).map(str::to_owned),
+        })
     }).take(SEARCH).collect()
 }
 
@@ -622,9 +647,19 @@ fn handle(state: &mut Spotify, path: &Path, cmd: SpotifyCmd) {
         SpotifyCmd::PlayResult(row) => {
             let result = state.device_id.as_deref().ok_or_else(|| "falta dispositivo".to_string()).and_then(|device| {
                 let track = state.results.get(row).ok_or_else(|| "pista no disponible".to_string())?;
-                api_put(&format!("{API}/me/player/play?device_id={}", encode(device)), path, Some(&track_play_body(&track.id, device)))
+                api_put(&format!("{API}/me/player/play?device_id={}", encode(device)), path, Some(&track_play_body(track, device)))
             });
-            match result { Ok(()) => { state.playing = true; state.album_cover = state.results.get(row).and_then(|t| t.cover.clone()); state.state = "reproduciendo".into(); }, Err(e) => state.state = e }
+            match result {
+                Ok(()) => {
+                    state.playing = true;
+                    state.album_cover = state.results.get(row).and_then(|t| t.cover.clone());
+                    state.state = "reproduciendo".into();
+                    if let Some(device) = state.device_id.as_deref() {
+                        for url in queue_urls_after(&state.results, row, device) { let _ = api_post(&url, path); }
+                    }
+                }
+                Err(e) => state.state = e,
+            }
         }
         SpotifyCmd::Play(row) => {
             let result = state.device_id.as_deref().ok_or_else(|| "falta dispositivo".to_string()).and_then(|device| {
@@ -897,7 +932,49 @@ mod tests {
     }
     #[test]
     fn track_play_body_names_uri_and_device() {
-        assert_eq!(track_play_body("abc", "dev"), json!({"uris":["spotify:track:abc"],"device_id":"dev"}));
+        let with_album = SearchTrack {
+            id: "abc".into(),
+            title: "Song".into(),
+            artist: "Band".into(),
+            album_id: Some("alb123".into()),
+            cover: None,
+        };
+        assert_eq!(track_play_body(&with_album, "dev"), json!({
+            "context_uri": "spotify:album:alb123",
+            "offset": {"uri": "spotify:track:abc"},
+            "position_ms": 0,
+            "device_id": "dev"
+        }));
+
+        let without_album = SearchTrack {
+            id: "abc".into(),
+            title: "Song".into(),
+            artist: "Band".into(),
+            album_id: None,
+            cover: None,
+        };
+        assert_eq!(track_play_body(&without_album, "dev"), json!({
+            "uris": ["spotify:track:abc"],
+            "device_id": "dev"
+        }));
+    }
+
+    #[test]
+    fn queue_urls_after_queues_remaining_results_in_order() {
+        let tracks = vec![
+            SearchTrack { id: "t1".into(), title: "One".into(), artist: "A".into(), album_id: None, cover: None },
+            SearchTrack { id: "t2".into(), title: "Two".into(), artist: "B".into(), album_id: None, cover: None },
+            SearchTrack { id: "t3".into(), title: "Three".into(), artist: "C".into(), album_id: None, cover: None },
+        ];
+        assert_eq!(
+            queue_urls_after(&tracks, 0, "dev 1"),
+            vec![
+                "https://api.spotify.com/v1/me/player/queue?uri=spotify%3Atrack%3At2&device_id=dev%201",
+                "https://api.spotify.com/v1/me/player/queue?uri=spotify%3Atrack%3At3&device_id=dev%201",
+            ]
+        );
+        assert!(queue_urls_after(&tracks, 2, "dev").is_empty());
+        assert!(queue_urls_after(&tracks, 9, "dev").is_empty());
     }
 
     #[test]

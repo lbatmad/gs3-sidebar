@@ -65,13 +65,13 @@ fill "$repo/gs3/hud/src/sources/spotify.rs" \
   '280=            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::Interrupted => thread::sleep(Duration::from_millis(100)),' \
   '334=        .args(["--silent", "--show-error", "--max-time", "20", "--url", url, "--header", &format!("Authorization: Bearer {token}")])' \
   '351=    cmd.args(["--silent", "--show-error", "--max-time", "20", "--request", method, "--url", url, "--header", &format!("Authorization: Bearer {token}"), "--write-out", "\n%{http_code}"]);' \
-  '687=    use std::os::unix::{fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt}, process::CommandExt};' \
-  '704=    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&input).ok()?;' \
-  '706=        fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&output).ok()?;' \
-  '719=    let _ = fs::remove_file(&input);' \
-  '720=    let _ = fs::remove_file(&output);' \
-  '770=    let mut child = Command::new(tool).args(librespot_args(&cache, cached)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("librespot: {e}"))?;' \
-  '811=                match discover_with(|| api(&format!("{API}/me/player/devices"), file), || thread::sleep(POLL)) {'
+  '722=    use std::os::unix::{fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt}, process::CommandExt};' \
+  '739=    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&input).ok()?;' \
+  '741=        fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&output).ok()?;' \
+  '754=    let _ = fs::remove_file(&input);' \
+  '755=    let _ = fs::remove_file(&output);' \
+  '805=    let mut child = Command::new(tool).args(librespot_args(&cache, cached)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("librespot: {e}"))?;' \
+  '846=                match discover_with(|| api(&format!("{API}/me/player/devices"), file), || thread::sleep(POLL)) {'
 printf 'x // voice-token-save\nx // voice-token-rename\nx // voice-gear-spawn\n' > "$repo/gs3/hud/src/sources/voice.rs"
 printf 'x // screenshot-spawn\n' > "$repo/gs3/hud/src/sources/screenshot.rs"
 for n in $(seq 1 15); do printf 'fs::write("unsafe%s", x); // apiKey secret%s\n' "$n" "$n"; done > "$repo/gs3/hud/src/unsafe.rs"
