@@ -451,9 +451,38 @@ fn shuffle_url(state: bool, device: &str) -> String { format!("{API}/me/player/s
 fn repeat_url(repeat: Repeat, device: &str) -> String { format!("{API}/me/player/repeat?state={}&device_id={}", repeat.state(), encode(device)) }
 
 fn search_url(query: &str) -> String { format!("{API}/search?type=track&limit={SEARCH}&q={}", encode(query)) }
-fn queue_url(track_id: &str, device: &str) -> String { format!("{API}/me/player/queue?uri={}&device_id={}", encode(&format!("spotify:track:{track_id}")), encode(device)) }
-fn queue_urls_after(results: &[SearchTrack], row: usize, device: &str) -> Vec<String> {
-    results.iter().skip(row + 1).map(|t| queue_url(&t.id, device)).collect()
+fn search_nav_target(results_len: usize, active: Option<usize>, next: bool) -> Option<usize> {
+    if next { active.and_then(|r| (r + 1 < results_len).then_some(r + 1)) } else { active.and_then(|r| r.checked_sub(1)) }
+}
+fn search_auto_advance(state: &Spotify, seen_active: bool) -> Option<usize> {
+    if !seen_active { return None }
+    let row = state.active_result?;
+    let current = state.results.get(row)?.id.as_str();
+    if row + 1 >= state.results.len() { return None }
+    let changed = state.playing_id.as_deref().is_some_and(|id| id != current);
+    let ended = !state.playing && state.position_ms == 0;
+    (changed || ended).then_some(row + 1)
+}
+fn play_result(state: &mut Spotify, path: &Path, row: usize) {
+    let result = state.device_id.as_deref().ok_or_else(|| "falta dispositivo".to_string()).and_then(|device| {
+        let track = state.results.get(row).ok_or_else(|| "pista no disponible".to_string())?;
+        api_put(&format!("{API}/me/player/play?device_id={}", encode(device)), path, Some(&track_play_body(track, device)))
+    });
+    match result {
+        Ok(()) => {
+            state.playing = true;
+            state.active_result = Some(row);
+            if let Some(t) = state.results.get(row) {
+                state.title = Some(t.title.clone());
+                state.artist = t.artist.clone();
+                state.album_cover = t.cover.clone();
+            }
+            state.position_ms = 0;
+            state.duration_ms = 0;
+            state.state = "reproduciendo".into();
+        }
+        Err(e) => state.state = e,
+    }
 }
 
 fn search_tracks(v: &Value) -> Vec<SearchTrack> {
@@ -575,9 +604,9 @@ fn select_playlist(state: &mut Spotify, id: &str, file: &Path) {
 }
 
 /// How many idle replies in a row are tolerated before the poll stops for good. Spotify needs a
-/// moment to report a play it just accepted, and a single `is_playing: false` in that gap used to end
-/// the poll for the whole session, freezing the card on `en pausa`.
-const IDLE_LIMIT: u32 = 3;
+/// few seconds to report a play it just accepted, and stopping after 3s used to end the poll for
+/// the whole session, hiding the progress bar and track metadata.
+const IDLE_LIMIT: u32 = 8;
 
 fn next_idle_streak(playing: bool, previous: u32) -> u32 {
     if playing { 0 } else { previous.saturating_add(1) }
@@ -637,31 +666,16 @@ fn handle(state: &mut Spotify, path: &Path, cmd: SpotifyCmd) {
         SpotifyCmd::Playlists => { state.linked = true; list_playlists(state, path) }
         SpotifyCmd::Select(id) => { state.linked = true; select_playlist(state, &id, path) }
         SpotifyCmd::Search(query) => {
-            state.results.clear(); state.search_done = false;
+            state.results.clear(); state.active_result = None; state.search_done = false;
             if state.device_id.is_none() { state.state = "falta dispositivo".into(); }
             else { match api(&search_url(&query), path) {
                 Ok(v) => { state.results = search_tracks(&v); state.search_done = true; state.state = if state.results.is_empty() { "sin resultados".into() } else { format!("{} resultados", state.results.len()) }; }
                 Err(e) => state.state = e,
             } }
         }
-        SpotifyCmd::PlayResult(row) => {
-            let result = state.device_id.as_deref().ok_or_else(|| "falta dispositivo".to_string()).and_then(|device| {
-                let track = state.results.get(row).ok_or_else(|| "pista no disponible".to_string())?;
-                api_put(&format!("{API}/me/player/play?device_id={}", encode(device)), path, Some(&track_play_body(track, device)))
-            });
-            match result {
-                Ok(()) => {
-                    state.playing = true;
-                    state.album_cover = state.results.get(row).and_then(|t| t.cover.clone());
-                    state.state = "reproduciendo".into();
-                    if let Some(device) = state.device_id.as_deref() {
-                        for url in queue_urls_after(&state.results, row, device) { let _ = api_post(&url, path); }
-                    }
-                }
-                Err(e) => state.state = e,
-            }
-        }
+        SpotifyCmd::PlayResult(row) => play_result(state, path, row),
         SpotifyCmd::Play(row) => {
+            state.active_result = None;
             let result = state.device_id.as_deref().ok_or_else(|| "falta dispositivo".to_string()).and_then(|device| {
                 let playlist = state.selected.and_then(|i| state.playlists.get(i)).ok_or_else(|| "abrí una lista".to_string())?;
                 let position = state.tracks.get(row).ok_or_else(|| "pista no disponible".to_string())?.position;
@@ -678,9 +692,13 @@ fn handle(state: &mut Spotify, path: &Path, cmd: SpotifyCmd) {
             match result { Ok(()) => { state.playing = true; state.state = "reproduciendo".into(); }, Err(e) => state.state = e }
         }
         SpotifyCmd::Next | SpotifyCmd::Previous => {
-            let endpoint = if matches!(cmd, SpotifyCmd::Next) { "next" } else { "previous" };
-            let result = state.device_id.as_deref().ok_or_else(|| "falta dispositivo".to_string()).and_then(|device| api_post(&format!("{API}/me/player/{endpoint}?device_id={}", encode(device)), path));
-            if let Err(e) = result { state.state = e; }
+            if let Some(target) = search_nav_target(state.results.len(), state.active_result, matches!(cmd, SpotifyCmd::Next)) {
+                play_result(state, path, target);
+            } else {
+                let endpoint = if matches!(cmd, SpotifyCmd::Next) { "next" } else { "previous" };
+                let result = state.device_id.as_deref().ok_or_else(|| "falta dispositivo".to_string()).and_then(|device| api_post(&format!("{API}/me/player/{endpoint}?device_id={}", encode(device)), path));
+                if let Err(e) = result { state.state = e; }
+            }
         }
         SpotifyCmd::Seek(fraction) => {
             let result = state.device_id.as_deref().ok_or_else(|| "falta dispositivo".to_string()).and_then(|device| api_put(&format!("{API}/me/player/seek?position_ms={}&device_id={}", seek_ms(fraction, state.duration_ms), encode(device)), path, None));
@@ -833,6 +851,7 @@ pub fn spotify(tx: Sender<Event>) -> Sender<SpotifyCmd> {
         let mut sync = false;
         let mut activated = false;
         let mut idle: u32 = 0;
+        let mut seen_active = false;
         let mut last_poll = Instant::now();
         loop {
             if let Ok(url) = url_rx.try_recv() { state.oauth_url = Some(url.clone()); state.state = url; publish(&tx, &state); }
@@ -860,6 +879,13 @@ pub fn spotify(tx: Sender<Event>) -> Sender<SpotifyCmd> {
                 match api(&format!("{API}/me/player"), file) {
                     Ok(reply) => {
                         player_reply(&mut state, &reply);
+                        if let Some(row) = state.active_result {
+                            if state.results.get(row).is_some_and(|t| state.playing_id.as_deref() == Some(t.id.as_str())) { seen_active = true; }
+                        } else { seen_active = false; }
+                        if let Some(next_row) = search_auto_advance(&state, seen_active) {
+                            seen_active = false;
+                            play_result(&mut state, file, next_row);
+                        }
                         idle = next_idle_streak(state.playing, idle);
                         if idle >= IDLE_LIMIT { activated = false }
                     }
@@ -885,7 +911,8 @@ pub fn spotify(tx: Sender<Event>) -> Sender<SpotifyCmd> {
                 }
                 Ok(cmd) => {
                     if matches!(cmd, SpotifyCmd::Authorize) { state.state = "esperando el navegador".into(); publish(&tx, &state); }
-                    let starts_playback = matches!(cmd, SpotifyCmd::Play(_) | SpotifyCmd::PlayResult(_) | SpotifyCmd::Resume);
+                    if matches!(cmd, SpotifyCmd::Search(_) | SpotifyCmd::Play(_) | SpotifyCmd::PlayResult(_) | SpotifyCmd::Next | SpotifyCmd::Previous) { seen_active = false; }
+                    let starts_playback = matches!(cmd, SpotifyCmd::Play(_) | SpotifyCmd::PlayResult(_) | SpotifyCmd::Resume | SpotifyCmd::Next | SpotifyCmd::Previous);
                     handle(&mut state, file, cmd);
                     if starts_playback && state.playing { activated = true; idle = 0; last_poll = Instant::now(); }
                     update_cover(&mut state, file, &tx);
@@ -960,21 +987,32 @@ mod tests {
     }
 
     #[test]
-    fn queue_urls_after_queues_remaining_results_in_order() {
-        let tracks = vec![
+    fn search_nav_target_steps_within_results() {
+        assert_eq!(search_nav_target(3, Some(0), true), Some(1));
+        assert_eq!(search_nav_target(3, Some(2), true), None);
+        assert_eq!(search_nav_target(3, Some(1), false), Some(0));
+        assert_eq!(search_nav_target(3, Some(0), false), None);
+        assert_eq!(search_nav_target(3, None, true), None);
+    }
+
+    #[test]
+    fn search_auto_advance_triggers_only_after_track_is_seen_and_changes_or_ends() {
+        let results = vec![
             SearchTrack { id: "t1".into(), title: "One".into(), artist: "A".into(), album_id: None, cover: None },
             SearchTrack { id: "t2".into(), title: "Two".into(), artist: "B".into(), album_id: None, cover: None },
-            SearchTrack { id: "t3".into(), title: "Three".into(), artist: "C".into(), album_id: None, cover: None },
         ];
-        assert_eq!(
-            queue_urls_after(&tracks, 0, "dev 1"),
-            vec![
-                "https://api.spotify.com/v1/me/player/queue?uri=spotify%3Atrack%3At2&device_id=dev%201",
-                "https://api.spotify.com/v1/me/player/queue?uri=spotify%3Atrack%3At3&device_id=dev%201",
-            ]
-        );
-        assert!(queue_urls_after(&tracks, 2, "dev").is_empty());
-        assert!(queue_urls_after(&tracks, 9, "dev").is_empty());
+        let mut s = Spotify { results, active_result: Some(0), playing: true, playing_id: Some("old".into()), ..Spotify::default() };
+        assert_eq!(search_auto_advance(&s, false), None, "must ignore stale track id before active track starts");
+        s.playing_id = Some("t1".into());
+        assert_eq!(search_auto_advance(&s, true), None, "still playing the selected track");
+        s.playing_id = Some("album_next".into());
+        assert_eq!(search_auto_advance(&s, true), Some(1), "album rolled to another track -> advance to next search result");
+        s.playing_id = Some("t1".into());
+        s.playing = false;
+        s.position_ms = 0;
+        assert_eq!(search_auto_advance(&s, true), Some(1), "single stopped at end -> advance to next search result");
+        s.active_result = Some(1);
+        assert_eq!(search_auto_advance(&s, true), None, "last search result does not wrap");
     }
 
     #[test]
@@ -991,10 +1029,10 @@ mod tests {
     }
     #[test]
     fn polling_rides_out_the_gap_between_a_play_and_the_first_reply() {
-        // Spotify needs a moment to report new playback, so a single `is_playing: false` right after a
-        // play must not stop the poll for good. Three idle replies in a row do.
-        assert!(should_poll(true, 0)); assert!(should_poll(true, 2));
-        assert!(!should_poll(true, 3)); assert!(!should_poll(false, 0));
+        // Spotify needs a few seconds to report new playback, so brief `is_playing: false` replies
+        // right after a play must not stop the poll for good. Eight idle replies in a row do.
+        assert!(should_poll(true, 0)); assert!(should_poll(true, 7));
+        assert!(!should_poll(true, 8)); assert!(!should_poll(false, 0));
         assert_eq!(next_idle_streak(true, 7), 0);
         assert_eq!(next_idle_streak(false, 2), 3);
         assert_eq!(next_idle_streak(false, u32::MAX), u32::MAX, "saturating");

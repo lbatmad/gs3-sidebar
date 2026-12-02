@@ -26,6 +26,7 @@ pub struct Spotify {
     /// window of them and the wheel scrolls the rest.
     pub tracks: Vec<Track>,
     pub results: Vec<SearchTrack>,
+    pub active_result: Option<usize>,
     pub search_done: bool,
     pub device_id: Option<String>,
     pub running: bool,
@@ -155,7 +156,7 @@ pub enum MediaCmd {
 
 impl Default for Spotify {
     fn default() -> Self {
-        Spotify { state: "falta el client_id".into(), linked: false, playlists: Vec::new(), selected: None, tracks: Vec::new(), results: Vec::new(), search_done: false, device_id: None, running: false, playing: false, title: None, artist: String::new(), position_ms: 0, duration_ms: 0, volume: None, shuffle: false, repeat: Repeat::Off, playing_id: None, oauth_url: None, album_cover: None, cover_url: None, cover_png: None }
+        Spotify { state: "falta el client_id".into(), linked: false, playlists: Vec::new(), selected: None, tracks: Vec::new(), results: Vec::new(), active_result: None, search_done: false, device_id: None, running: false, playing: false, title: None, artist: String::new(), position_ms: 0, duration_ms: 0, volume: None, shuffle: false, repeat: Repeat::Off, playing_id: None, oauth_url: None, album_cover: None, cover_url: None, cover_png: None }
     }
 }
 

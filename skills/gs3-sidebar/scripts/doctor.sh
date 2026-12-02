@@ -58,9 +58,9 @@ pin pinfail 'media.rs media log' '/src/sources/media\.rs:28: +if let Ok\(mut fil
 pin pinfail 'media.rs own-socket cleanup' '/src/sources/media\.rs:461: +let _ = std::fs::remove_file\(&sock\);$' 1
 pin pinfail 'spotify.rs credentials file 0600 create' '/src/sources/spotify\.rs:90: +let mut file = std::os::unix::fs::OpenOptionsExt::mode\(fs::OpenOptions::new\(\)\.write\(true\)\.create_new\(true\), 0o600\)$' 1
 pin pinfail 'spotify.rs credentials file rename and cleanup' '/src/sources/spotify\.rs:9(7|8): +(written\.and_then\(.*fs::rename\(&tmp, path\)|let _ = fs::remove_file\(&tmp\);)' 2
-pin pinfail 'spotify.rs unix open-options import (no operation)' '/src/sources/spotify\.rs:722: +use std::os::unix::.fs::.DirBuilderExt, OpenOptionsExt' 1
-pin pinfail 'spotify.rs fifo/input guard files 0600' '/src/sources/spotify\.rs:7(39|41): +fs::OpenOptions::new\(\)\.write\(true\)\.create_new\(true\)\.mode\(0o600\)\.open\(&(input|output)\)\.ok\(\)\?;$' 2
-pin pinfail 'spotify.rs fifo/input guard cleanup' '/src/sources/spotify\.rs:75(4|5): +let _ = fs::remove_file\(&(input|output)\);$' 2
+pin pinfail 'spotify.rs unix open-options import (no operation)' '/src/sources/spotify\.rs:740: +use std::os::unix::.fs::.DirBuilderExt, OpenOptionsExt' 1
+pin pinfail 'spotify.rs fifo/input guard files 0600' '/src/sources/spotify\.rs:75(7|9): +fs::OpenOptions::new\(\)\.write\(true\)\.create_new\(true\)\.mode\(0o600\)\.open\(&(input|output)\)\.ok\(\)\?;$' 2
+pin pinfail 'spotify.rs fifo/input guard cleanup' '/src/sources/spotify\.rs:77(2|3): +let _ = fs::remove_file\(&(input|output)\);$' 2
 pin pinfail 'ui.rs debug log' '/src/ui\.rs:377: +if let Ok\(mut log\) = std::fs::OpenOptions::new\(\)\.create\(true\)\.append\(true\)\.open\(path\) \{$' 1
 # Spawns, approved baseline: git and the panel window in sources.rs, the JXA geometry probe and mpv in
 # media.rs, curl and librespot in spotify.rs. Any other spawn — a new one in sources.rs included —
@@ -73,7 +73,7 @@ pin pinfail 'sources.rs panel window spawn (image)' '/src/sources\.rs:376: +\.ar
 pin pinfail 'media.rs JXA window geometry spawn' '/src/sources/media\.rs:216: +let mut child = Command::new\("osascript"\)' 1
 pin pinfail 'media.rs mpv socket spawn' '/src/sources/media\.rs:468: +\.spawn\(\)\.ok\(\)\?;$' 1
 pin pinfail 'spotify.rs curl spawn' '/src/sources/spotify\.rs:232: +\.spawn\(\)$' 1
-pin pinfail 'spotify.rs librespot spawn' '/src/sources/spotify\.rs:805: +let mut child = Command::new\(tool\)\.args\(librespot_args' 1
+pin pinfail 'spotify.rs librespot spawn' '/src/sources/spotify\.rs:823: +let mut child = Command::new\(tool\)\.args\(librespot_args' 1
 # Secret guard, approved baseline (human decision L24, 2026-11-19): the Spotify bearer token travels in
 # curl's argv. A token in argv is accepted as a local risk — argv is readable by the same user's other
 # processes — and this decision does not move it into a config file or an environment variable. Exactly
@@ -83,7 +83,7 @@ pin secfail 'spotify.rs bearer token in curl argv' '/src/sources/spotify\.rs:3(3
 pin pollfail 'sources.rs bounded child wait 20 ms' '/src/sources\.rs:112: +thread::sleep\(Duration::from_millis\(20\)\);$' 1
 pin pollfail 'media.rs socket connect retry 100 ms' '/src/sources/media\.rs:472: +thread::sleep\(Duration::from_millis\(100\)\);$' 1
 pin pollfail 'spotify.rs would-block retry 100 ms' '/src/sources/spotify\.rs:280: +Err\(e\) if e\.kind\(\) == std::io::ErrorKind::WouldBlock.*thread::sleep\(Duration::from_millis\(100\)\),$' 1
-pin pollfail 'spotify.rs device discovery bounded poll' '/src/sources/spotify\.rs:846: +match discover_with\(.*thread::sleep\(POLL\)\) \{$' 1
+pin pollfail 'spotify.rs device discovery bounded poll' '/src/sources/spotify\.rs:865: +match discover_with\(.*thread::sleep\(POLL\)\) \{$' 1
 # Single exception: config.rs save() writes the HUD's own --config file (temp + rename, cleanup on failure).
 bad="$(grep -E 'fs::write|File::create|OpenOptions|create_dir|remove_file|remove_dir|fs::rename|SQLITE_OPEN_READ_WRITE|Connection::open\(|"send-text"|"send-keys"|"pane\.(send[a-z_]*|focus|close|run|split)"|"workspace\.(close|create)"' <<<"$prod" \
   | grep -vE '^[^:]*/src/config\.rs:[0-9]+: +(fs::write\(&tmp, body\)\.and_then\(\|_\| fs::rename\(&tmp, path\)\)|.*let _ = fs::remove_file\(&tmp\))' \
